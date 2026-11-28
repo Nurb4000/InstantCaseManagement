@@ -28,14 +28,20 @@
             <div class="card-header">Expected format</div>
             <div class="card-body">
                 <p class="text-muted mb-2">Required columns: <strong>Title</strong>, <strong>Description</strong>.</p>
-                <p class="text-muted mb-2">Optional columns: Submitted By, Submitted For, Type, Category, Group, State, Assigned To, Status.</p>
+                <p class="text-muted mb-2">Optional columns: Submitted By, Submitted For, Type, Category, Group, State, Assigned To, Status, Priority, Created, Resolved, SLA Status, SLA Remaining (h), SLA Paused (s), OLA Status, OLA Remaining (h). IDs are ignored on import.</p>
                 <ul class="text-muted small mb-3">
                     <li>Missing <em>Type/Category/Group/State</em> values are created automatically.</li>
                     <li><em>Submitted By</em> must match an existing user (username or email).</li>
-                    <li>Status accepts <code>open</code>, <code>in progress</code>, or <code>resolved</code> (default <code>open</code>).</li>
+                    <li>Status accepts <code>open</code>, <code>in progress</code>, or <code>resolved</code> (default <code>open</code>); <code>Priority</code> accepts <code>P1</code>–<code>P5</code>.</li>
+                    <li>Dates use <code>YYYY-MM-DD</code> or <code>YYYY-MM-DD HH:MM:SS</code> (fractional seconds and ISO <code>T</code> separators from an export are accepted too). <em>Resolved</em> is stored for resolved rows; those rows never start SLA/OLA clocks.</li>
+                    <li>A case export can be re-imported: timer status and paused seconds are restored, while the "Remaining (h)" columns are informational and recomputed from the restored clocks.</li>
+                    <li>Preview first — invalid rows are listed, and the whole batch is committed only when you confirm. Nothing is partially written.</li>
                 </ul>
+                <a href="{{ url_for('cases.import_template') }}" class="btn btn-sm btn-outline-secondary mb-3">
+                    <i class="fas fa-download"></i> Download CSV template
+                </a>
                 <h6>Sample header row:</h6>
-                <code>Title,Description,Submitted By,Type,Category,Group,State,Assigned To,Status</code>
+                <code>Title,Description,Submitted By,Type,Category,Group,State,Status,Priority,Created,Resolved,SLA Status,SLA Paused (s),OLA Status</code>
             </div>
         </div>
     </div>

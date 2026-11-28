@@ -2,9 +2,7 @@ import base64
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
-import csv
 from difflib import SequenceMatcher
-from io import StringIO
 from flask import Blueprint, render_template, request, redirect, url_for, flash, jsonify, send_file, current_app, Response, abort
 from flask_login import login_required, current_user
 from werkzeug.utils import secure_filename
@@ -12,7 +10,7 @@ from werkzeug.utils import secure_filename
 from sqlalchemy import or_, case as sql_case
 
 from app import db
-from app.csv_utils import csv_response
+from app.csv_utils import csv_response, csv_text, _import_rows, _parse_import_fields
 from app.models import (Case, Comment, Attachment, User, Group, CaseState,
                         CaseType, CaseCategory, OLAEvent, SLAEvent,
                         EmailLog, Notification, AuditLog, CaseStateHistory,
@@ -1546,11 +1544,6 @@ def purge_cases_route():
     return redirect(url_for('cases.list_deleted_cases'))
 
 
-def _import_rows(text):
-    reader = csv.DictReader(StringIO(text))
-    return [r for r in reader if any((v or '').strip() for v in r.values())]
-
-
 def _import_plan(rows):
     """M2: dry-run every row; no writes, so the same plan powers preview/import."""
     plan = []
@@ -1561,6 +1554,12 @@ def _import_plan(rows):
         if not title or not description:
             plan.append({'line': idx, 'title': title or '(untitled)',
                          'action': 'skip', 'detail': 'Title and Description are required'})
+            continue
+
+        fields, problems = _parse_import_fields(row)
+        if problems:
+            plan.append({'line': idx, 'title': title, 'action': 'skip',
+                         'detail': '; '.join(problems)})
             continue
 
         dup = _find_duplicate_case(title, description)
@@ -1589,78 +1588,140 @@ def _import_plan(rows):
             continue
         plan.append({'line': idx, 'title': title, 'action': 'create',
                      'detail': f'submitter={submitter.username}',
-                     'row': row, 'submitter_id': submitter.id})
+                     'row': row, 'fields': fields,
+                     'submitter_id': submitter.id})
     return plan
 
 
 def _execute_import_plan(plan, actor):
-    """Apply a previously previewed import plan (M2)."""
+    """M2/M5: apply a previewed plan as one all-or-nothing batch.
+
+    Reference data, cases and timer snapshots are staged in a single
+    transaction; notifications and audit rows are written only after it
+    commits, so a failed row cannot leave a partially imported batch behind.
+    """
     created, skipped, errors = 0, 0, []
-    for item in plan:
-        if item['action'] != 'create':
-            skipped += 1
-            errors.append(f'Line {item["line"]}: {item["detail"]} — skipped')
-            continue
-        row = item['row']
-        title, description = item['title'], (row.get('Description') or '').strip()
-        submitter = User.query.get(item['submitter_id'])
-        if submitter is None:
-            skipped += 1
-            errors.append(f'Line {item["line"]}: submitter no longer exists — skipped')
-            continue
+    pending = []
+    try:
+        for item in plan:
+            if item['action'] != 'create':
+                skipped += 1
+                errors.append(f'Line {item["line"]}: {item["detail"]} — skipped')
+                continue
+            row = item['row']
+            fields = item.get('fields') or _parse_import_fields(row)[0]
+            title, description = item['title'], (row.get('Description') or '').strip()
+            submitter = User.query.get(item['submitter_id'])
+            if submitter is None:
+                skipped += 1
+                errors.append(f'Line {item["line"]}: submitter no longer exists — skipped')
+                continue
 
-        # Case.case_type / Case.category are name columns; resolve-or-create
-        # returns the stored name (creating the reference if missing).
-        case_type = _resolve_or_create_type(row.get('Type'))
-        category = _resolve_or_create_category(row.get('Category'))
-        group = _resolve_or_create_group(row.get('Group'))
-        state = _resolve_or_create_state(row.get('State'))
-        assignee = _resolve_user(row.get('Assigned To'))
+            # Case.case_type / Case.category are name columns; resolve-or-create
+            # returns the stored name (creating the reference if missing).
+            case_type = _resolve_or_create_type(row.get('Type'))
+            category = _resolve_or_create_category(row.get('Category'))
+            group = _resolve_or_create_group(row.get('Group'))
+            state = _resolve_or_create_state(row.get('State'))
+            assignee = _resolve_user(row.get('Assigned To'))
+            status = fields['status']
 
-        status = (row.get('Status') or 'open').strip().lower()
-        if status not in ('open', 'in progress', 'resolved'):
-            status = 'open'
+            started_at = fields.get('created_date') or datetime.utcnow()
+            resolved_at = fields.get('resolved_date')
+            if status == 'resolved' and resolved_at is None:
+                # A resolved row must never keep an active SLA/OLA clock.
+                resolved_at = started_at if fields.get('created_date') else datetime.utcnow()
+            case = Case(
+                title=title,
+                description=description,
+                user_id=submitter.id,
+                assigned_to_id=assignee.id if assignee else None,
+                submitted_for=(row.get('Submitted For') or '').strip() or None,
+                case_type=case_type,
+                category=category,
+                state_id=state.id if state else None,
+                assignment_group_id=group.id if group else None,
+                status=status,
+                created_date=started_at,
+                resolved_date=resolved_at if status == 'resolved' else None,
+                priority=fields['priority'],
+                sla_status=fields['sla_status'],
+                ola_status=fields['ola_status'],
+                sla_total_paused_seconds=fields['sla_total_paused_seconds'],
+            )
+            db.session.add(case)
+            db.session.flush()
+            # H6: explicit CSV assignments win; routing rules only fill blanks.
+            if group is None or assignee is None:
+                apply_routing(case, overwrite=False, actor=None, audit=False)
+                group = (Group.query.get(case.assignment_group_id)
+                         if case.assignment_group_id else None)
+                assignee = (User.query.get(case.assigned_to_id)
+                            if case.assigned_to_id else None)
 
-        case = Case(
-            title=title,
-            description=description,
-            user_id=submitter.id,
-            assigned_to_id=assignee.id if assignee else None,
-            submitted_for=(row.get('Submitted For') or '').strip() or None,
-            case_type=case_type,
-            category=category,
-            state_id=state.id if state else None,
-            assignment_group_id=group.id if group else None,
-            status=status,
-        )
-        db.session.add(case)
-        db.session.flush()
-        # H6: explicit CSV assignments win; routing rules only fill blanks.
-        if group is None or assignee is None:
-            apply_routing(case, overwrite=False, actor=actor)
-            group = (Group.query.get(case.assignment_group_id)
-                     if case.assignment_group_id else None)
-            assignee = (User.query.get(case.assigned_to_id)
-                        if case.assigned_to_id else None)
+            if status != 'resolved':
+                now = datetime.utcnow()
+                type_row = (CaseType.query.filter_by(name=case_type).first()
+                            if case_type else None)
+                if fields['restore_timers']:
+                    # Export round-trip: restore the exported counters and
+                    # anchor the clocks at the original creation date.
+                    case.sla_status = fields['sla_status']
+                    case.ola_status = fields['ola_status']
+                    case.sla_total_paused_seconds = fields['sla_total_paused_seconds']
+                    if type_row and case.sla_started_at is None:
+                        case.sla_started_at = started_at
+                        case.sla_target_hours_snapshot = type_row.sla_hours
+                        case.target_set_at = started_at
+                    if group and assignee is None and case.ola_started_at is None:
+                        case.ola_started_at = started_at
+                        case.ola_group_id = group.id
+                        case.ola_target_hours_snapshot = group.ola_hours
+                        case.target_set_at = started_at
+                else:
+                    # Plain CSV: start fresh clocks, without committing inside
+                    # the batch (start_sla/start_ola own their own transactions).
+                    if type_row:
+                        case.sla_started_at = now
+                        case.sla_target_hours_snapshot = type_row.sla_hours
+                        case.target_set_at = now
+                        db.session.add(SLAEvent(
+                            case_id=case.id, event_type='sla_started',
+                            details=f'SLA timer started by import for "{case_type}"',
+                            timestamp=now))
+                    if group:
+                        case.ola_started_at = now
+                        case.ola_group_id = group.id
+                        case.ola_target_hours_snapshot = group.ola_hours
+                        case.target_set_at = now
+                        db.session.add(OLAEvent(
+                            case_id=case.id, event_type='group_assigned',
+                            group_id=group.id, group_name=group.name,
+                            details='OLA timer started by import', timestamp=now))
+
+            pending.append((case.id, title, case_type, assignee, group))
+            created += 1
         db.session.commit()
-        if group:
-            start_ola(case)
-        if case_type:
-            start_sla(case)
-        # M3: imported assignments were silent (and SMTP may be disabled).
+    except Exception as exc:
+        db.session.rollback()
+        total = sum(1 for i in plan if i['action'] == 'create')
+        return 0, total, [f'Import failed and was rolled back: {exc}']
+
+    # M5: notifications commit individually, so they run after the batch.
+    for case_id, title, case_type, assignee, group in pending:
+        case = Case.query.get(case_id)
         if assignee:
             create_notification(
                 case, assignee, 'import_assigned',
-                f'Case #{case.id} assigned to you by import',
+                f'Case #{case_id} assigned to you by import',
                 f'"{title}" was imported and assigned to you.')
         if group and group.manager:
             create_notification(
                 case, group.manager, 'import_assigned',
-                f'Case #{case.id} imported for {group.name}',
+                f'Case #{case_id} imported for {group.name}',
                 f'"{title}" was imported into your group.')
-        log_audit('case_import', target_type='Case', target_id=case.id,
-                  details=f'name="{title}" type={case_type or "none"}')
-        created += 1
+    log_audit('case_import_batch', target_type='Case',
+              details=f'created={created} skipped={skipped} by={actor.username}')
     return created, skipped, errors
 
 
@@ -1713,10 +1774,57 @@ def import_cases():
             skip_count=sum(1 for p in plan if p['action'] == 'skip'))
 
     created, skipped, errors = _execute_import_plan(plan, current_user)
-    flash(f'Imported {created} case(s); skipped {skipped}')
+    flash(f'Imported {created} case(s); skipped {skipped}. '
+          f'The batch is all-or-nothing — no partial cases were committed.')
     for err in errors[:20]:
         flash(err, 'error')
+    if len(errors) > 20:
+        flash(f'{len(errors) - 20} more error(s). Preview the same file to '
+              f'download the complete error CSV.', 'error')
     return redirect(url_for('cases.all_cases'))
+
+
+@cases_bp.route('/admin/cases/import/template')
+@login_required
+def import_template():
+    """M5: a downloadable header + example row in the export-compatible shape."""
+    if not current_user.is_admin:
+        flash('Access denied')
+        return redirect(url_for('cases.dashboard'))
+    rows = [
+        ['ID', 'Title', 'Description', 'Submitted By', 'Submitted For',
+         'Assigned To', 'Group', 'State', 'Status', 'Type', 'Category',
+         'Created', 'Resolved', 'Priority', 'SLA Status',
+         'SLA Remaining (h)', 'SLA Paused (s)', 'OLA Status',
+         'OLA Remaining (h)'],
+        ['', 'Example case', 'What happened and what is needed', 'alice',
+         'customer@example.com', 'bob', 'Support', 'New', 'open',
+         'Technical', 'Software', '2026-01-15 09:30:00', '', 'P3', '',
+         '', '0', '', ''],
+    ]
+    return Response(csv_text(rows), content_type='text/csv; charset=utf-8',
+                    headers={'Content-Disposition':
+                             'attachment; filename=case_import_template.csv'})
+
+
+@cases_bp.route('/admin/cases/import/errors', methods=['POST'])
+@login_required
+def import_errors():
+    """M5: export the full preview validation report (not just the first 20)."""
+    if not current_user.is_admin:
+        flash('Access denied')
+        return redirect(url_for('cases.dashboard'))
+    try:
+        text = base64.b64decode(
+            request.form.get('import_text', '').encode()).decode('utf-8')
+    except Exception:
+        text = ''
+    plan = _import_plan(_import_rows(text)) if text else []
+    rows = [['Line', 'Title', 'Result', 'Details']]
+    rows.extend([p['line'], p['title'], p['action'], p['detail']] for p in plan)
+    if len(rows) == 1:
+        rows.append(['', '', 'error', 'No CSV data was supplied'])
+    return csv_response(rows, 'case_import_errors.csv')
 
 
 def _resolve_user(value):
@@ -1736,7 +1844,8 @@ def _resolve_or_create_type(name):
     if not ct:
         ct = CaseType(name=name.strip(), sort_order=CaseType.query.count())
         db.session.add(ct)
-        db.session.commit()
+        # M5: the import batch owns the transaction; do not commit per row.
+        db.session.flush()
     return ct.name
 
 
@@ -1747,7 +1856,7 @@ def _resolve_or_create_category(name):
     if not cat:
         cat = CaseCategory(name=name.strip(), sort_order=CaseCategory.query.count())
         db.session.add(cat)
-        db.session.commit()
+        db.session.flush()
     return cat.name
 
 
@@ -1758,7 +1867,7 @@ def _resolve_or_create_state(name):
     if not state:
         state = CaseState(name=name.strip(), sort_order=CaseState.query.count())
         db.session.add(state)
-        db.session.commit()
+        db.session.flush()
     return state
 
 
@@ -1769,5 +1878,5 @@ def _resolve_or_create_group(name):
     if not group:
         group = Group(name=name.strip())
         db.session.add(group)
-        db.session.commit()
+        db.session.flush()
     return group
