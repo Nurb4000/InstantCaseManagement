@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      SECRET_KEY: 4d1c9b7a6e08f3520ba9d7c5e1f83a0246b8d0c9e7f2513a8b6c4d0f92e75a13
+      DATABASE_URL: sqlite:///ci.db
+      ADMIN_CREATE: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+      - name: Migration + seed smoke test
+        env:
+          INIT_DB_ON_START: '0'
+        run: |
+          python -m flask --app run db upgrade
+          python -m flask --app run seed
+      - name: Test suite
+        run: python -m pytest -q

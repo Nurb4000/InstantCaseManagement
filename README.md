@@ -66,6 +66,8 @@ start in production with a short or placeholder `SECRET_KEY`.
 | `DATABASE_URL` | `sqlite:///instant_call_center.db` | SQLAlchemy database URL |
 | `UPLOAD_FOLDER` | `uploads` | Attachment storage directory |
 | `LOG_FILE` | *(unset)* | Optional rotating (10 MB × 5) request log; stderr logging always stays on |
+| `SCHEDULER_ENABLED` | true | Set `0` in web workers so only the dedicated scheduler process runs jobs |
+| `INIT_DB_ON_START` | true | Set `0` when schema/seed are applied by the release step instead |
 | `ADMIN_CREATE` | false | Create the initial admin on startup |
 | `ADMIN_PASSWORD` | *(unset)* | Password for that initial admin; must be strong |
 | `ALLOW_SELF_REGISTRATION` | true | Set to `false` to require admin-created accounts |
@@ -100,10 +102,22 @@ submitted. Soft-deleted cases are excluded.
 
 ## Deployment
 
-- Run migrations as a release step (`flask db upgrade`) and run **one** scheduler
-  process. Migrations and the SLA/OLA/retention scheduler also start inside
-  `create_app()`, so use a single gunicorn worker for SQLite installs or run the
-  app with the scheduler disabled in web workers.
+- **Process ownership (H13):** a single-process install can just start the app —
+  migrations, seed data and the scheduler run in `create_app()`. For multiple
+  workers, run migrations and seeding once as a release step, then start exactly
+  one scheduler process and keep the scheduler out of every web worker:
+
+  ```sh
+  flask --app run db upgrade
+  flask --app run seed                 # idempotent; seeds states/types/categories
+  SCHEDULER_ENABLED=0 INIT_DB_ON_START=0 gunicorn -w 4 run:app
+  SCHEDULER_ENABLED=1 python scheduler_worker.py &   # exactly one
+  ```
+
+  `scheduler_worker.py` owns its SIGTERM/SIGINT handlers and shuts the scheduler
+  down gracefully; web processes never replace the host's signal handlers. For
+  SQLite, `gunicorn -w 1 run:app` is also safe. Set `INIT_DB_ON_START=0` in any
+  process that must not race the release step.
 - SQLite connections enforce declared foreign keys, use a 30-second busy timeout
   and WAL mode (M21). WAL still allows only one writer at a time; for concurrency
   beyond a small team, move to PostgreSQL and add explicit indexes on the busiest
@@ -129,3 +143,19 @@ submitted. Soft-deleted cases are excluded.
   To restore, stop the app, replace the DB file and unpack the matching uploads
   archive, then restart. For PostgreSQL, use `pg_dump` plus the same uploads
   archive.
+
+## Development / CI
+
+```sh
+make setup     # create .venv and install requirements-dev.txt
+make test      # .venv/bin/python -m pytest -q
+make cov       # pytest with coverage report
+make check     # migrations + seed + tests
+make migrate   # flask --app run db upgrade
+make seed      # flask --app run seed
+```
+
+`requirements.txt` pins every runtime dependency (including gunicorn) and
+`requirements-dev.txt` adds pytest/pytest-cov/ruff. `.github/workflows/ci.yml`
+installs the dev requirements, smoke-tests a fresh database with
+`flask db upgrade` + `flask seed`, then runs the full suite.

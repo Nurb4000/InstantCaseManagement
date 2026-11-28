@@ -68,6 +68,14 @@ def _configure_sqlite_connection(dbapi_connection, connection_record):
         cursor.close()
 
 
+def _env_flag(name, default=True):
+    """Read a boolean environment flag (H13)."""
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        return default
+    return value.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 def _is_flask_db_command():
     """True when running under ``flask db ...`` (init/migrate/upgrade/...)."""
     import sys
@@ -385,16 +393,25 @@ def create_app(testing=False):
             'recent_notifications': recent,
         }
 
-    # Q2: schema (migrations) and seed data are applied on the serve path only.
-    # We skip both during `flask db ...` CLI invocations so the command itself
-    # owns migration execution and we avoid nested upgrade()/stamp()/seed
-    # conflicts against a live database.
-    if not _is_flask_db_command():
+    # Q2/H13: schema and seed data are applied on the serve path by default,
+    # but both are skippable for multi-worker deployments that run
+    # `flask db upgrade` + `flask seed` as an explicit release step. Skipped as
+    # always during `flask db ...` so CLI migration execution stays authoritative.
+    if not _is_flask_db_command() and _env_flag('INIT_DB_ON_START', True):
         _initialize_database(app)
         with app.app_context():
             _seed_initial_data(app)
 
-    if not testing:
+    @app.cli.command('seed')
+    def seed_command():
+        """Idempotently seed states, types, categories and org settings."""
+        with app.app_context():
+            _seed_initial_data(app)
+        app.logger.info('Seed data applied')
+
+    # H13: only one process should own the scheduler. Web workers disable it
+    # with SCHEDULER_ENABLED=0; scheduler_worker.py enables it in one process.
+    if not testing and _env_flag('SCHEDULER_ENABLED', True):
         from apscheduler.schedulers.background import BackgroundScheduler
         from app.scheduler import run_ola_sla_update
 
@@ -445,26 +462,8 @@ def create_app(testing=False):
         )
         app.scheduler = scheduler  # exposed for introspection/test teardown
         scheduler.start()
-
-        # Q3: stop the scheduler cleanly on process stop (server reload /
-        # supervisor SIGTERM) instead of leaving it running until the OS reaps
-        # the process. Signal handlers can only be installed from the main
-        # thread, and must not clobber pytest's own signal handling during the
-        # test session — hence the guard below.
-        import signal
-        import sys
-
-        def _handle_process_stop(signum, frame):
-            scheduler.shutdown(wait=False)
-            raise SystemExit(0)
-
-        if 'pytest' not in sys.modules:
-            for _sig in (signal.SIGTERM, signal.SIGINT):
-                try:
-                    signal.signal(_sig, _handle_process_stop)
-                except ValueError:
-                    # Not running in the main thread (e.g. a worker thread);
-                    # signal wiring is skipped rather than failing startup.
-                    pass
+        # H13: never replace host signal handlers here — gunicorn/supervisor
+        # own shutdown. scheduler_worker.py installs its own handlers and calls
+        # scheduler.shutdown() before exiting.
 
     return app

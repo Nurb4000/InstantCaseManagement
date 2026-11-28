@@ -1,50 +1,46 @@
-"""Q3 — the background scheduler must be reachable and shut down cleanly.
+"""H13 — scheduler ownership belongs to one process, never the web workers.
 
-Verifies the two directions of the signal-handling guard: outside pytest a
-SIGTERM/SIGINT handler is installed and the scheduler is exposed on the app;
-under pytest (the normal run) no signal handlers are installed so we never
-clobber the test runner's own signal handling.
+The app exposes and shuts down its scheduler cleanly but no longer replaces
+host signal handlers; ``scheduler_worker.py`` owns those in the one dedicated
+scheduler process. ``SCHEDULER_ENABLED=0`` must skip scheduler startup entirely.
 """
 import signal
 
 
-def _seed_env(monkeypatch, tmp_path):
-    monkeypatch.setenv('DATABASE_URL', f'sqlite:///{tmp_path}/q3.db')
+def _seed_env(monkeypatch, tmp_path, name='q3.db'):
+    monkeypatch.setenv('DATABASE_URL', f'sqlite:///{tmp_path}/{name}')
     monkeypatch.setenv('SECRET_KEY', 'b' * 40)
     monkeypatch.setenv('ADMIN_CREATE', 'false')
+    monkeypatch.setenv('SCHEDULER_ENABLED', '1')
 
 
-def test_scheduler_shutdown_wiring(app, monkeypatch, tmp_path):
-    import sys
+def test_scheduler_is_exposed_and_leaves_signals_alone(monkeypatch, tmp_path):
     from app import create_app
 
     _seed_env(monkeypatch, tmp_path)
-
     prev_term = signal.getsignal(signal.SIGTERM)
     prev_int = signal.getsignal(signal.SIGINT)
-    apps = []
+    app = create_app(testing=False)
     try:
-        # Direction 1: not under pytest -> signals installed + scheduler exposed.
-        monkeypatch.delitem(sys.modules, 'pytest', raising=False)
-        app1 = create_app(testing=False)
-        apps.append(app1)
-        assert getattr(app1, 'scheduler', None) is not None
-        handler = signal.getsignal(signal.SIGTERM)
-        assert callable(handler) and handler is not signal.SIG_DFL
-
-        # Reset to the pre-test handlers so Direction 2 starts from a clean slate.
-        signal.signal(signal.SIGTERM, prev_term)
-        signal.signal(signal.SIGINT, prev_int)
-
-        # Direction 2: under pytest -> no signal wiring even in non-testing mode.
-        monkeypatch.setitem(sys.modules, 'pytest', object())
-        app2 = create_app(testing=False)
-        apps.append(app2)
+        scheduler = getattr(app, 'scheduler', None)
+        assert scheduler is not None
         assert signal.getsignal(signal.SIGTERM) == prev_term
+        assert signal.getsignal(signal.SIGINT) == prev_int
+        assert {job.id for job in scheduler.get_jobs()} == {
+            'ola_sla_updater', 'case_retention_purge', 'audit_retention_purge'}
+        scheduler.shutdown(wait=False)
+        assert not scheduler.running
     finally:
-        for a in apps:
-            sched = getattr(a, 'scheduler', None)
-            if sched is not None:
-                sched.shutdown(wait=False)
         signal.signal(signal.SIGTERM, prev_term)
         signal.signal(signal.SIGINT, prev_int)
+
+
+def test_scheduler_can_be_disabled_for_web_workers(monkeypatch, tmp_path):
+    from app import create_app
+
+    _seed_env(monkeypatch, tmp_path, 'worker.db')
+    monkeypatch.setenv('SCHEDULER_ENABLED', '0')
+    prev_term = signal.getsignal(signal.SIGTERM)
+    app = create_app(testing=False)
+    assert getattr(app, 'scheduler', None) is None
+    assert signal.getsignal(signal.SIGTERM) == prev_term
