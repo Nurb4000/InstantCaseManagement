@@ -16,7 +16,7 @@ Gunicorn is supported for larger installs; see [Deployment](#deployment).
 | Dashboards | One canonical case list with shared priority/state/SLA/OLA filters and columns; searchable/sortable/resizable tables |
 | SLA / OLA | Business-hours-based resolution timer (SLA) and group pickup timer (OLA), countdown colours, pause/resume, breach events and notifications. Targets are frozen per case at timer start so later config edits never rewrite history (M1). **SLA pauses in any state an admin marks "Pause SLA clock" (seeded defaults: "Waiting on Customer", "Waiting on Vendor", "Waiting on Resolution Approval")** |
 | Reporting (F1) | Volume by day/week/month, by group/type/status, resolved-by-agent, SLA compliance, first-response and resolution averages, CSV export |
-| Audit trail (F2) | Administrative and case actions recorded with actor/target/details; filter by action, target, actor and UTC date range, paginated view, CSV export uses the same filters |
+| Audit trail (F2/M7) | Administrative and case actions recorded with actor/target/details; filter by action, target, actor and UTC date range, paginated view, CSV export uses the same filters. Configurable retention exports old rows to CSV before purging; admin login history view/export with shared filters |
 | Notifications (F7) | In-app notification centre with unread nav badge, 11 workflow event types, unread/read/archived filters and case links; per-user channel and event preferences under the account menu |
 | Bulk operations (F9) | Bulk state change, assign, priority, transfer, unassign, reopen, resolve, export-selected and delete; CSV import with dry-run preview before commit |
 | Soft delete & retention (F5) | Deleted-cases view with restore/purge; configurable automatic retention purge |

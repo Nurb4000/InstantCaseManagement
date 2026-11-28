@@ -229,6 +229,10 @@ class OrgSettingsForm(FlaskForm):
     smtp_password = PasswordField('SMTP Password', validators=[Optional()])
     smtp_from_email = StringField('From Email', validators=[Optional(), Email()])
     smtp_use_tls = BooleanField('Use TLS')
+    # M7: 0 disables automatic audit-log purging.
+    audit_retention_days = IntegerField(
+        'Audit Log Retention (days; 0 disables)',
+        validators=[Optional(), NumberRange(min=0)], default=365)
 
 
 class AdminCreateUserForm(FlaskForm):

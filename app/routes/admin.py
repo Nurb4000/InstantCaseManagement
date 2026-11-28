@@ -1,7 +1,10 @@
+import os
+import re
 from datetime import datetime, timedelta
 from io import StringIO
 
-from flask import Blueprint, render_template, redirect, url_for, flash, request, Response
+from flask import (Blueprint, render_template, redirect, url_for, flash, request,
+                   Response, abort, send_from_directory)
 from flask_login import login_required, current_user
 
 from app import db, crypto
@@ -9,7 +12,7 @@ from app.audit import log_audit
 from app.csv_utils import csv_response
 from app.models import (User, Group, Case, CaseState, CaseType, CaseCategory,
                         OrgSetting, RoutingRule, CaseStateTransition,
-                        CaseStateHistory)
+                        CaseStateHistory, LoginAttempt)
 from app.forms import (GroupForm, UserGroupForm, CaseStateForm,
                        AdminPasswordResetForm, CaseTypeForm, CaseCategoryForm,
                        AdminEditUserForm, AdminCreateUserForm, OrgSettingsForm,
@@ -878,9 +881,14 @@ def org_settings():
             org.smtp_password = crypto.encrypt_plaintext(form.smtp_password.data)
         org.smtp_from_email = form.smtp_from_email.data or ''
         org.smtp_use_tls = form.smtp_use_tls.data
+        # M7: retention window (0 disables the automatic purge).
+        org.audit_retention_days = (form.audit_retention_days.data
+                                    if form.audit_retention_days.data is not None
+                                    else 365)
         db.session.commit()
         log_audit('org_settings_update', target_type='OrgSetting', target_id=org.id,
-                  details=f'smtp_server="{org.smtp_server}" tls={org.smtp_use_tls}')
+                  details=(f'smtp_server="{org.smtp_server}" tls={org.smtp_use_tls} '
+                           f'audit_retention_days={org.audit_retention_days}'))
         flash('Organization settings updated')
         return redirect(url_for('admin.org_settings'))
     return render_template('admin/settings.html', form=form)
@@ -982,3 +990,123 @@ def export_audit_log():
                      log.target_id or '', log.details or ''])
 
     return csv_response(rows, 'audit_log.csv')
+
+
+# ---- M7: audit retention + login history -------------------------------
+
+
+@admin_bp.route('/audit-log/retention', methods=['GET', 'POST'])
+@login_required
+@admin_required
+def audit_retention():
+    """Preview and run the export-before-purge of expired audit rows."""
+    from app.audit_retention import (cutoff_for, eligible_logs, export_dir,
+                                     purge_old_logs, retention_days)
+
+    days = retention_days()
+    cutoff = cutoff_for(days)
+    count = eligible_logs(cutoff).count() if days else 0
+    archives = []
+    try:
+        archives = sorted(
+            (name for name in os.listdir(export_dir())
+             if name.startswith('audit_export_') and name.endswith('.csv')),
+            reverse=True)
+    except OSError:
+        pass
+
+    if request.method == 'POST':
+        if not request.form.get('confirm'):
+            flash('Confirm the purge before continuing', 'error')
+            return redirect(url_for('admin.audit_retention'))
+        purged, path = purge_old_logs(actor_name=current_user.username)
+        if purged:
+            flash(f'Exported and purged {purged} audit row(s): '
+                  f'{os.path.basename(path)}')
+        else:
+            flash('No audit rows were eligible for purging')
+        return redirect(url_for('admin.audit_retention'))
+
+    return render_template('admin/audit_retention.html', days=days,
+                           cutoff=cutoff, count=count, archives=archives)
+
+
+@admin_bp.route('/audit-log/exports/<filename>')
+@login_required
+@admin_required
+def download_audit_export(filename):
+    """Download a previously generated audit archive (M7)."""
+    if not re.fullmatch(r'audit_export_\d{8}_\d{6}\.csv', filename):
+        abort(404)
+    from app.audit_retention import export_dir
+
+    return send_from_directory(export_dir(), filename, as_attachment=True,
+                               mimetype='text/csv')
+
+
+_LOGIN_FILTER_ARGS = ('username', 'ip', 'result', 'date_from', 'date_to')
+
+
+def _login_filters():
+    return {arg: request.args.get(arg, '').strip()
+            for arg in _LOGIN_FILTER_ARGS if (request.args.get(arg) or '').strip()}
+
+
+def _login_query():
+    """Shared filter builder for the login-history view and CSV export."""
+    filters = _login_filters()
+    query = LoginAttempt.query
+    for arg, column in (('username', LoginAttempt.username),
+                        ('ip', LoginAttempt.ip)):
+        value = filters.get(arg)
+        if value:
+            query = query.filter(column.ilike(f'%{value}%'))
+    result = filters.get('result')
+    if result in ('success', 'failure'):
+        query = query.filter(LoginAttempt.success.is_(result == 'success'))
+    date_from = _parse_audit_date(filters.get('date_from'))
+    if date_from:
+        query = query.filter(LoginAttempt.timestamp >= date_from)
+    date_to = _parse_audit_date(filters.get('date_to'))
+    if date_to:
+        query = query.filter(LoginAttempt.timestamp < date_to + timedelta(days=1))
+    return query
+
+
+@admin_bp.route('/login-history')
+@login_required
+@admin_required
+def login_history():
+    """M7: admin-visible login attempts (successes and failures)."""
+    filters = _login_filters()
+    page = max(1, request.args.get('page', 1, type=int) or 1)
+    result = (_login_query()
+              .order_by(LoginAttempt.timestamp.desc(), LoginAttempt.id.desc())
+              .paginate(page=page, per_page=50, error_out=False))
+
+    def page_url(number):
+        params = dict(filters)
+        params['page'] = number
+        return url_for('admin.login_history', **params)
+
+    return render_template(
+        'admin/login_history.html', attempts=result.items, pagination=result,
+        page_url=page_url, filter_args=filters,
+        username_filter=filters.get('username', ''), ip_filter=filters.get('ip', ''),
+        result_filter=filters.get('result', ''),
+        date_from_filter=filters.get('date_from', ''),
+        date_to_filter=filters.get('date_to', ''))
+
+
+@admin_bp.route('/login-history/export')
+@login_required
+@admin_required
+def export_login_history():
+    """M7: export exactly the login rows shown by the filtered view."""
+    rows = [['timestamp', 'username', 'ip', 'result']]
+    for attempt in _login_query().order_by(LoginAttempt.timestamp.asc()).all():
+        rows.append([
+            (attempt.timestamp or datetime.utcnow()).strftime('%Y-%m-%d %H:%M:%S'),
+            attempt.username or '', attempt.ip,
+            'success' if attempt.success else 'failure'])
+    return csv_response(rows, 'login_history.csv')

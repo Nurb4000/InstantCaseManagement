@@ -352,6 +352,24 @@ def create_app(testing=False):
             replace_existing=True,
             misfire_grace_time=3600,
         )
+
+        # M7: daily audit retention (03:05 UTC). Exports old audit rows to CSV
+        # before deleting them. Disabled when the retention window is 0.
+        def _purge_audit(ctx_app):
+            from app.audit_retention import purge_old_logs
+            with ctx_app.app_context():
+                purge_old_logs(actor_name='scheduler', app=ctx_app)
+
+        scheduler.add_job(
+            func=_purge_audit,
+            trigger='cron',
+            hour=3,
+            minute=5,
+            args=[app],
+            id='audit_retention_purge',
+            replace_existing=True,
+            misfire_grace_time=3600,
+        )
         app.scheduler = scheduler  # exposed for introspection/test teardown
         scheduler.start()
 

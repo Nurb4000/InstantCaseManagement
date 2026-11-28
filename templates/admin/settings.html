@@ -58,6 +58,20 @@
                         {{ form.smtp_use_tls.label(class="form-check-label") }}
                     </div>
 
+                    <hr class="my-4">
+                    <h5>Audit Retention (M7)</h5>
+                    <p class="text-muted mb-4">Audit rows older than this many days are exported to CSV and
+                        then purged by the scheduled job. Set 0 to keep them indefinitely. You can also
+                        preview and run the purge from the <a href="{{ url_for('admin.audit_retention') }}">audit
+                        retention page</a>.</p>
+                    <div class="mb-3 col-md-6">
+                        {{ form.audit_retention_days.label(class="form-label") }}
+                        {{ form.audit_retention_days(class="form-control", min=0) }}
+                        {% for error in form.audit_retention_days.errors %}
+                            <div class="text-danger small">{{ error }}</div>
+                        {% endfor %}
+                    </div>
+
                     <div class="d-flex gap-2">
                         <button type="submit" class="btn btn-primary">Save Settings</button>
                         <a href="{{ url_for('admin.list_groups') }}" class="btn btn-secondary">Cancel</a>

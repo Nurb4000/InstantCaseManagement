@@ -434,6 +434,9 @@ class OrgSetting(db.Model):
     smtp_password = db.Column(db.String(200), default='')
     smtp_from_email = db.Column(db.String(200), default='')
     smtp_use_tls = db.Column(db.Boolean, default=True)
+    # M7: days to keep audit rows before an export-before-purge. 0 disables it.
+    audit_retention_days = db.Column(db.Integer, nullable=False, default=365,
+                                     server_default='365')
 
     @classmethod
     def get(cls):

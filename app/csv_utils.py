@@ -23,13 +23,18 @@ def safe_cell(value):
     return text
 
 
-def csv_response(rows, filename):
-    """Build an UTF-8 BOM-prefixed CSV response from an iterable of rows."""
+def csv_text(rows):
+    """Render rows as UTF-8 BOM-prefixed CSV text (M7: audit archives)."""
     out = StringIO()
     writer = csv.writer(out)
     for row in rows:
         writer.writerow([safe_cell(cell) for cell in row])
-    return Response('\ufeff' + out.getvalue(),
+    return '\ufeff' + out.getvalue()
+
+
+def csv_response(rows, filename):
+    """Build an UTF-8 BOM-prefixed CSV response from an iterable of rows."""
+    return Response(csv_text(rows),
                     content_type='text/csv; charset=utf-8',
                     headers={'Content-Disposition':
                              f'attachment; filename={filename}'})
