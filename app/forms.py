@@ -64,6 +64,21 @@ class LoginForm(FlaskForm):
     captcha = StringField('CAPTCHA', validators=[Optional()])
 
 
+class ForgotPasswordForm(FlaskForm):
+    email = StringField('Email', validators=[DataRequired(), Email()])
+
+
+class ResetPasswordForm(FlaskForm):
+    new_password = PasswordField('New Password', validators=[
+        DataRequired(), password_complexity])
+    confirm_password = PasswordField('Confirm New Password',
+                                     validators=[DataRequired()])
+
+    def validate_confirm_password(form, field):
+        if field.data != form.new_password.data:
+            raise ValidationError('Passwords do not match.')
+
+
 class RegisterForm(FlaskForm):
     username = StringField('Username', validators=[
         DataRequired(), Length(min=3, max=80)

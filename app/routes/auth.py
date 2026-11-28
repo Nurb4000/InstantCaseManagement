@@ -1,14 +1,26 @@
 import os
+from datetime import datetime
 
 from flask import Blueprint, render_template, redirect, url_for, flash, request, session
 from flask_login import login_user, logout_user, login_required, current_user
 from sqlalchemy.exc import IntegrityError
 
 from app import db, limiter, login_manager, auth_security
-from app.models import User
-from app.forms import LoginForm, RegisterForm, ChangePasswordForm, LoginMfaForm, TwoFactorEnableForm, TwoFactorDisableForm
+from app.auth_tokens import TooManyTokens, consume_token, hash_token, issue_token
+from app.email import send_email
+from app.models import AuthToken, User
+from app.forms import (LoginForm, RegisterForm, ChangePasswordForm,
+                       ForgotPasswordForm, ResetPasswordForm, LoginMfaForm,
+                       TwoFactorEnableForm, TwoFactorDisableForm)
 
 auth_bp = Blueprint('auth', __name__)
+
+
+def _start_session(user):
+    """Log in and stamp the credential version into the session (H9)."""
+    login_user(user)
+    session['auth_version'] = user.auth_version
+    session.modified = True
 
 
 @login_manager.user_loader
@@ -16,7 +28,14 @@ def load_user(user_id):
     # M13: a disabled account's existing session/cookie must stop working
     # immediately, not just at the next password login.
     user = User.query.get(int(user_id))
-    return user if user is not None and user.is_active else None
+    if user is None or not user.is_active:
+        return None
+    # H9: sessions captured before a password reset are rejected. Sessions
+    # without a version key (legacy/test clients) remain valid for compatibility.
+    expected = session.get('auth_version')
+    if expected is not None and expected != user.auth_version:
+        return None
+    return user
 
 
 @auth_bp.route('/login', methods=['GET', 'POST'])
@@ -63,11 +82,69 @@ def login():
                 session['mfa_user_id'] = user.id
                 session.modified = True
                 return redirect(url_for('auth.login_mfa'))
-            login_user(user)
+            _start_session(user)
             return redirect(url_for('cases.dashboard'))
         auth_security.record_login_attempt(username, ip, success=False)
         flash('Invalid username or password')
     return render_template('login.html', form=form, captcha_challenge=challenge)
+
+
+@auth_bp.route('/forgot-password', methods=['GET', 'POST'])
+@limiter.limit('5 per minute')
+def forgot_password():
+    """H9: email a single-use reset link without revealing account existence."""
+    if current_user.is_authenticated:
+        return redirect(url_for('cases.dashboard'))
+    form = ForgotPasswordForm()
+    if form.validate_on_submit():
+        user = User.query.filter_by(email=form.email.data).first()
+        if user is not None and user.is_active:
+            try:
+                raw = issue_token(user, 'password_reset')
+            except TooManyTokens:
+                pass  # do not disclose whether the address exists
+            else:
+                link = url_for('auth.reset_password', token=raw, _external=True)
+                send_email(
+                    user.email, 'Reset your Case-Tool password',
+                    f'Use this link within 30 minutes to reset your password:\n\n{link}\n\n'
+                    'If you did not request this, ignore this message.\n',
+                    log_body=False)
+        flash('If that address has an account, a reset link has been sent.')
+        return redirect(url_for('auth.login'))
+    return render_template('forgot_password.html', form=form)
+
+
+@auth_bp.route('/reset-password/<token>', methods=['GET', 'POST'])
+@limiter.limit('10 per minute')
+def reset_password(token):
+    if current_user.is_authenticated:
+        logout_user()
+    # A GET must not consume the token; a POST validates and consumes it once.
+    user = None
+    row = AuthToken.query.filter_by(token_hash=hash_token(token),
+                                    purpose='password_reset').first()
+    if row is not None and row.used_at is None:
+        user = row.user
+    if row is None or user is None or row.expires_at <= datetime.utcnow():
+        flash('This reset link is invalid or has expired.')
+        return redirect(url_for('auth.forgot_password'))
+
+    form = ResetPasswordForm()
+    if form.validate_on_submit():
+        consumed = consume_token(token, 'password_reset')
+        if consumed is None:
+            flash('This reset link was already used or has expired.')
+            return redirect(url_for('auth.forgot_password'))
+        user = consumed.user
+        user.set_password(form.new_password.data)
+        user.force_password_reset = False
+        user.auth_version += 1
+        db.session.commit()
+        session.clear()  # drop any session captured before the reset
+        flash('Password reset. Please login with your new password.')
+        return redirect(url_for('auth.login'))
+    return render_template('reset_password.html', form=form, token=token)
 
 
 @auth_bp.route('/register', methods=['GET', 'POST'])
@@ -115,6 +192,9 @@ def change_password():
             flash('Current password is incorrect')
             return render_template('change_password.html', form=form)
         current_user.set_password(form.new_password.data)
+        # H9: a password change invalidates other sessions too.
+        current_user.auth_version += 1
+        session['auth_version'] = current_user.auth_version
         # F3: clearing an admin-forced reset lets the user proceed normally.
         current_user.force_password_reset = False
         db.session.commit()
@@ -153,7 +233,7 @@ def login_mfa():
         from app.totp import verify_totp
         if user and user.totp_secret and verify_totp(user.totp_secret, form.code.data):
             session.pop('mfa_user_id', None)
-            login_user(user)
+            _start_session(user)
             return redirect(url_for('cases.dashboard'))
         flash('Invalid verification code', 'error')
     return render_template('login_two_factor.html', form=form)

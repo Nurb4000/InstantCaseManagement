@@ -34,6 +34,10 @@ class User(UserMixin, db.Model):
     # F10: TOTP provisioning secret (RFC 6238). NULL/empty means two-factor is
     # disabled for this user and login proceeds after the password alone.
     totp_secret = db.Column(db.String(32), nullable=True)
+    # H9: bumped when a password is reset so every previously issued session
+    # stops resolving (load_user compares it with the value captured at login).
+    auth_version = db.Column(db.Integer, nullable=False, default=0,
+                             server_default='0')
     # M3: per-user notification channels. NULL notify_events means "all types";
     # a comma-separated list opts into only those event types.
     notify_in_app = db.Column(db.Boolean, default=True, nullable=False)
@@ -69,6 +73,29 @@ class User(UserMixin, db.Model):
 
     def __repr__(self):
         return f'<User {self.username}>'
+
+
+class AuthToken(db.Model):
+    """H9/M19: single-use, short-lived auth tokens (only SHA-256 hashes stored).
+
+    ``purpose`` separates password resets from email verification so a token
+    minted for one flow can never be redeemed by the other.
+    """
+    __tablename__ = 'auth_token'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'),
+                        nullable=False, index=True)
+    purpose = db.Column(db.String(32), nullable=False, index=True)
+    token_hash = db.Column(db.String(64), nullable=False, unique=True, index=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    used_at = db.Column(db.DateTime, nullable=True)
+
+    user = db.relationship('User', foreign_keys=[user_id])
+
+    def __repr__(self):
+        return f'<AuthToken {self.purpose} user={self.user_id}>'
 
 
 class LoginAttempt(db.Model):

@@ -429,6 +429,8 @@ def reset_password(user_id):
     form = AdminPasswordResetForm()
     if form.validate_on_submit():
         user.set_password(form.new_password.data)
+        # H9: admin-initiated resets also end any active sessions for that user.
+        user.auth_version += 1
         # F3: force a password change on next login instead of emailing a
         # plaintext credential. Cleared in auth.change_password once set.
         user.force_password_reset = True

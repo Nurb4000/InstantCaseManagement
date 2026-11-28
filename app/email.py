@@ -20,10 +20,17 @@ def _get_smtp_config():
     }
 
 
-def send_email(to, subject, body, case_id=None):
+def send_email(to, subject, body, case_id=None, log_body=True):
+    """Send (or, with no SMTP configured, log) an outgoing email.
+
+    ``log_body=False`` is used for security-token mail so a reset or
+    verification link is not persisted in the email outbox.
+    """
+    stored_body = body if log_body else '[redacted: security token email]'
     config = _get_smtp_config()
     if not config['server'] or config['server'] == 'localhost':
-        log = EmailLog(recipient=to, subject=subject, body=body, case_id=case_id)
+        log = EmailLog(recipient=to, subject=subject, body=stored_body,
+                       case_id=case_id)
         db.session.add(log)
         db.session.commit()
         return True
@@ -42,7 +49,7 @@ def send_email(to, subject, body, case_id=None):
             s.send_message(msg)
     except Exception:
         log = EmailLog(
-            recipient=to, subject=subject, body=body,
+            recipient=to, subject=subject, body=stored_body,
             case_id=case_id, direction='outgoing'
         )
         db.session.add(log)
@@ -50,7 +57,7 @@ def send_email(to, subject, body, case_id=None):
         return False
 
     log = EmailLog(
-        recipient=to, subject=subject, body=body,
+        recipient=to, subject=subject, body=stored_body,
         case_id=case_id, direction='outgoing'
     )
     db.session.add(log)
