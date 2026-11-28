@@ -13,11 +13,13 @@ from app.csv_utils import csv_response
 from app.models import (User, Group, Holiday, RecoveryCode, Case, CaseState,
                         CaseType, CaseCategory,
                         OrgSetting, RoutingRule, CaseStateTransition,
-                        CaseStateHistory, LoginAttempt, OLAEvent)
+                        CaseStateHistory, LoginAttempt, OLAEvent,
+                         EmailLog, EmailTemplate)
 from app.forms import (GroupForm, UserGroupForm, CaseStateForm, HolidayForm,
                        AdminPasswordResetForm, CaseTypeForm, CaseCategoryForm,
                        AdminEditUserForm, AdminCreateUserForm, OrgSettingsForm,
-                       RoutingRuleForm, StateTransitionForm)
+                       RoutingRuleForm, StateTransitionForm, EmailTestForm,
+                       EmailTemplateForm)
 
 admin_bp = Blueprint('admin', __name__, url_prefix='/admin')
 
@@ -1094,8 +1096,15 @@ def org_settings():
                 pass
         org.smtp_username = form.smtp_username.data or ''
         if form.smtp_password.data:
-            # S6: encrypt before storing at rest.
-            org.smtp_password = crypto.encrypt_plaintext(form.smtp_password.data)
+            # S6/L6: encrypt before storing; refuse plaintext when encryption
+            # is explicitly required instead of silently degrading.
+            try:
+                org.smtp_password = crypto.encrypt_plaintext(
+                    form.smtp_password.data)
+            except RuntimeError as exc:
+                db.session.rollback()
+                flash(str(exc), 'error')
+                return render_template('admin/settings.html', form=form)
         org.smtp_from_email = form.smtp_from_email.data or ''
         org.smtp_use_tls = form.smtp_use_tls.data
         # M7: retention window (0 disables the automatic purge).
@@ -1115,6 +1124,141 @@ def org_settings():
         return redirect(url_for('admin.org_settings'))
     return render_template('admin/settings.html', form=form)
 
+
+# ---- Email delivery tools (M18/L6) ----
+
+@admin_bp.route('/email/test', methods=['GET', 'POST'])
+@login_required
+@admin_required
+def email_test():
+    from app.email import send_test_email
+    form = EmailTestForm()
+    result = None
+    if form.validate_on_submit():
+        delivered, status = send_test_email(form.recipient.data)
+        result = {'delivered': delivered, 'status': status}
+        log_audit('email_test', target_type='OrgSetting',
+                  details=f'to={form.recipient.data} status={status}')
+        flash('Test email sent' if delivered else
+              f'Test email was not delivered (status: {status})',
+              'success' if delivered else 'error')
+    return render_template('admin/email_test.html', form=form, result=result)
+
+
+@admin_bp.route('/email/outbox')
+@login_required
+@admin_required
+def email_outbox():
+    query = EmailLog.query
+    status = request.args.get('status', '').strip()
+    recipient = request.args.get('recipient', '').strip()
+    if status:
+        query = query.filter(EmailLog.status == status)
+    if recipient:
+        query = query.filter(EmailLog.recipient.like(f'%{recipient}%'))
+    try:
+        page = max(1, int(request.args.get('page', 1)))
+    except (TypeError, ValueError):
+        page = 1
+    logs = query.order_by(EmailLog.sent_date.desc()).paginate(
+        page=page, per_page=25, error_out=False)
+    return render_template('admin/email_outbox.html', logs=logs,
+                           status=status, recipient=recipient)
+
+
+@admin_bp.route('/email/outbox/<int:log_id>/resend', methods=['POST'])
+@login_required
+@admin_required
+def email_resend(log_id):
+    from app.email import send_email_result
+    log = EmailLog.query.get_or_404(log_id)
+    delivered, status = send_email_result(
+        log.recipient, log.subject, log.body, case_id=log.case_id)
+    flash('Email resent' if delivered else f'Resend failed ({status})',
+          'success' if delivered else 'error')
+    log_audit('email_resend', target_type='EmailLog', target_id=log_id,
+              details=f'status={status}')
+    return redirect(url_for('admin.email_outbox'))
+
+
+@admin_bp.route('/email/templates')
+@login_required
+@admin_required
+def email_templates():
+    templates = EmailTemplate.query.order_by(EmailTemplate.name).all()
+    return render_template('admin/email_templates.html', templates=templates)
+
+
+@admin_bp.route('/email/templates/create', methods=['GET', 'POST'])
+@login_required
+@admin_required
+def email_template_create():
+    form = EmailTemplateForm()
+    if form.validate_on_submit():
+        if EmailTemplate.query.filter_by(name=form.name.data).first():
+            flash('A template with that name already exists', 'error')
+        else:
+            db.session.add(EmailTemplate(
+                name=form.name.data.strip(), subject=form.subject.data,
+                body=form.body.data))
+            db.session.commit()
+            flash('Email template created')
+            return redirect(url_for('admin.email_templates'))
+    return render_template('admin/email_template_form.html', form=form,
+                           template=None)
+
+
+@admin_bp.route('/email/templates/<int:template_id>/edit',
+                methods=['GET', 'POST'])
+@login_required
+@admin_required
+def email_template_edit(template_id):
+    template = EmailTemplate.query.get_or_404(template_id)
+    form = EmailTemplateForm(obj=template)
+    if form.validate_on_submit():
+        clash = EmailTemplate.query.filter(
+            EmailTemplate.name == form.name.data,
+            EmailTemplate.id != template.id).first()
+        if clash:
+            flash('A template with that name already exists', 'error')
+        else:
+            template.name = form.name.data.strip()
+            template.subject = form.subject.data
+            template.body = form.body.data
+            db.session.commit()
+            flash('Email template updated')
+            return redirect(url_for('admin.email_templates'))
+    return render_template('admin/email_template_form.html', form=form,
+                           template=template)
+
+
+@admin_bp.route('/email/templates/<int:template_id>/delete',
+                methods=['POST'])
+@login_required
+@admin_required
+def email_template_delete(template_id):
+    template = EmailTemplate.query.get_or_404(template_id)
+    db.session.delete(template)
+    db.session.commit()
+    flash('Email template deleted')
+    return redirect(url_for('admin.email_templates'))
+
+
+@admin_bp.route('/email/templates/<int:template_id>/preview')
+@login_required
+@admin_required
+def email_template_preview(template_id):
+    template = EmailTemplate.query.get_or_404(template_id)
+    from jinja2 import Template
+    try:
+        subject = Template(template.subject).render(
+            case_id=123, title='Example case', recipient='user@example.com')
+        body = Template(template.body).render(
+            case_id=123, title='Example case', recipient='user@example.com')
+    except Exception as exc:
+        subject, body = 'Preview error', str(exc)
+    return render_template('admin/email_template_preview.html',
+                           template=template, subject=subject, body=body)
 
 
 _AUDIT_FILTER_ARGS = ('action', 'target', 'actor', 'date_from', 'date_to')

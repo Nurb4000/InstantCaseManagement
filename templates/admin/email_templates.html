@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h2><i class="fas fa-envelope-open-text"></i> Email Templates</h2>
+    <a class="btn btn-primary" href="{{ url_for('admin.email_template_create') }}">New template</a>
+</div>
+<p class="text-muted">Templates use Jinja syntax. Available sample context for preview: <code>case_id</code>, <code>title</code>, <code>recipient</code>.</p>
+<table class="table table-dark table-striped">
+    <thead><tr><th>Name</th><th>Subject</th><th>Updated</th><th></th></tr></thead>
+    <tbody>
+    {% for template in templates %}
+        <tr>
+            <td>{{ template.name }}</td>
+            <td>{{ template.subject }}</td>
+            <td>{{ template.updated_at | local_fmt('%Y-%m-%d') }}</td>
+            <td>
+                <a class="btn btn-sm btn-outline-info" href="{{ url_for('admin.email_template_preview', template_id=template.id) }}">Preview</a>
+                <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('admin.email_template_edit', template_id=template.id) }}">Edit</a>
+                <form class="d-inline" method="POST" action="{{ url_for('admin.email_template_delete', template_id=template.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button class="btn btn-sm btn-outline-danger" onclick="return confirm('Delete this template?')">Delete</button>
+                </form>
+            </td>
+        </tr>
+    {% else %}
+        <tr><td colspan="4" class="text-center text-muted">No custom templates yet.</td></tr>
+    {% endfor %}
+    </tbody>
+</table>
+{% endblock %}

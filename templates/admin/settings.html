@@ -37,7 +37,12 @@
 
                     <hr class="my-4">
                     <h5>Email Settings (SMTP)</h5>
-                    <p class="text-muted mb-4">Used to send notification emails and customer communications. Leave blank to skip email sending.</p>
+                    <p class="text-muted mb-4">Used to send notification emails and customer communications. Leave blank to log mail locally instead of delivering it. Delivery can be disabled with <code>EMAIL_ENABLED=false</code>.</p>
+                    <p class="text-muted mb-4">
+                        <a href="{{ url_for('admin.email_test') }}">Send a test email</a> ·
+                        <a href="{{ url_for('admin.email_outbox') }}">View email outbox</a> ·
+                        <a href="{{ url_for('admin.email_templates') }}">Manage email templates</a>
+                    </p>
                     <div class="row mb-3">
                         <div class="col-md-8">
                             {{ form.smtp_server.label(class="form-label") }}

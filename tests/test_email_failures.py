@@ -97,8 +97,8 @@ def test_assign_surfaces_smtp_failure(app, staff_client, monkeypatch):
     assert 'assignment email could not be sent' in body.lower()
 
 
-def test_smtp_happy_path_still_reports_sent(app, staff_client):
-    """With the default localhost server, send_email short-circuits to success."""
+def test_smtp_happy_path_reports_honest_logged_status(app, staff_client):
+    """M18: with no SMTP configured the flash says 'logged', not 'sent'."""
     owner_id = _make_owner(app, 'owner_ok')
     cid = _make_case(app, title='Sent Me', user_id=owner_id)
 
@@ -107,5 +107,9 @@ def test_smtp_happy_path_still_reports_sent(app, staff_client):
                           follow_redirects=True)
     assert r.status_code == 200
     body = r.get_data(as_text=True)
-    assert 'Email sent to' in body
+    assert 'was logged locally' in body
     assert 'could not be sent' not in body.lower()
+    with app.app_context():
+        from app.models import EmailLog
+        log = EmailLog.query.order_by(EmailLog.id.desc()).first()
+        assert log.status == 'logged'

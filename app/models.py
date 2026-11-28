@@ -590,8 +590,32 @@ class EmailLog(db.Model):
     body = db.Column(db.Text, nullable=False)
     sent_date = db.Column(db.DateTime, default=datetime.utcnow)
     direction = db.Column(db.String(20), default='outgoing')
+    # M18: 'sent', 'logged' (no SMTP configured), 'disabled', 'failed'.
+    status = db.Column(db.String(20), default='sent', index=True)
+    error = db.Column(db.String(200), nullable=True)
 
     case = db.relationship('Case', backref='email_logs', lazy=True)
+
+
+class EmailTemplate(db.Model):
+    """M18: admin-editable named email subject/body templates."""
+    __tablename__ = 'email_template'
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(80), nullable=False, unique=True, index=True)
+    subject = db.Column(db.String(300), nullable=False)
+    body = db.Column(db.Text, nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow,
+                           onupdate=datetime.utcnow, nullable=False)
+
+    @classmethod
+    def render(cls, name, default_subject='', default_body='', **context):
+        from jinja2 import Template
+        row = cls.query.filter_by(name=name).first()
+        subject = row.subject if row else default_subject
+        body = row.body if row else default_body
+        return (Template(subject).render(**context),
+                Template(body).render(**context))
 
 
 class Comment(db.Model):

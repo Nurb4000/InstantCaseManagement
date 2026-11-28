@@ -24,6 +24,7 @@ Gunicorn is supported for larger installs; see [Deployment](#deployment).
 | Soft delete & retention (F5/M8) | Deleted-cases view with restore, eligible-case preview and typed-confirmation purge; automatic retention policy configured in Organization Settings (0 disables); purge detaches notifications/email logs and logs a summary |
 | Duplicate detection (F6/M2) | Warns on near-identical submissions with links; override with a reason, review overrides, merge duplicates (moving comments/attachments/events), and skip or flag duplicate CSV rows before import |
 | Knowledge base & chat (F11/M14/M15) | Admin-authored articles, promotion of resolved cases to drafts, llama.cpp chat grounded in published articles (and resolved cases for staff), configurable model/prompts, an admin-only backend health probe, and per-user server-side conversations with retention and deletion |
+| Email & notifications (M3/M18/L6) | In-app notifications with preferences, SMTP notifications with explicit delivery status, admin test email, filterable outbox with resend, editable/previewable email templates and optional at-rest encryption enforcement |
 | Email | Outgoing mail via SMTP: assignment notices, comments, SLA events, resolution summaries, "email customer" from a case |
 
 ## Quick start
@@ -79,6 +80,9 @@ start in production with a short or placeholder `SECRET_KEY`.
 | `CASE_RETENTION_DAYS` | 365 | Seeds the Organization Settings deleted-case retention on migration; afterwards edit the setting in the UI (`0` disables) |
 | `STUCK_SLA_PAUSE_HOURS` | — | Recover SLA timers left paused for too long |
 | `SMTP_ENCRYPTION_KEY` | *(unset)* | Fernet key for encrypting stored SMTP passwords; without it passwords are stored in plaintext |
+| `SMTP_ENCRYPTION_REQUIRED` | false | Fail closed when the encryption key is missing or cannot decrypt a stored password (otherwise degradation is logged loudly) |
+| `EMAIL_ENABLED` | true | Set to `false` to disable delivery entirely and report it honestly |
+| `SMTP_TIMEOUT_S` / `SMTP_MAX_RETRIES` | 10 / 1 | Connection timeout and bounded retries for SMTP sends |
 | `LOGIN_FAIL_WINDOW_MIN` / `LOGIN_FAIL_MAX_ROWS` / `LOGIN_FAIL_HARD_CAP` | — | Failed-login tracking window and caps |
 | `LOGIN_FAIL_DELAY_BASE_S` / `LOGIN_FAIL_DELAY_MAX_S` / `LOGIN_FAIL_COOLDOWN_S` | — | Progressive login delays |
 | `LOGIN_CAPTCHA_AFTER` / `LOGIN_CAPTCHA_TTL_S` | — | When CAPTCHA kicks in and how long a challenge lives |

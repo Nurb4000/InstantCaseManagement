@@ -14,7 +14,7 @@ from app.csv_utils import csv_response, csv_text, _import_rows, _parse_import_fi
 from app.models import (Case, Comment, Attachment, User, Group, CaseState,
                         CaseType, CaseCategory, OLAEvent, SLAEvent,
                         EmailLog, Notification, AuditLog, CaseStateHistory,
-                        OrgSetting, KnowledgeArticle)
+                        OrgSetting, KnowledgeArticle, EmailTemplate)
 from app.forms import CaseForm, CommentForm, AssignForm, EditCaseForm
 from app.ola import start_ola, stop_ola, restart_ola, update_ola, get_ola_elapsed, get_ola_remaining_hours
 from app.sla import start_sla, stop_sla, pause_sla, resume_sla, recalculate_sla, update_sla, get_sla_color, get_sla_pct, get_sla_remaining_hours
@@ -817,7 +817,9 @@ def view_case(case_id):
                             ola_remaining=ola_remaining,
                             sla_color=sla_color,
                             sla_pct=sla_pct,
-                            sla_remaining=sla_remaining)
+                            sla_remaining=sla_remaining,
+                            email_templates=EmailTemplate.query.order_by(
+                                EmailTemplate.name).all())
 
 
 @cases_bp.route('/case/<int:case_id>/comment', methods=['POST'])
@@ -1177,8 +1179,20 @@ def email_customer(case_id):
     if not current_user.is_staff:
         flash('Access denied')
         return redirect(url_for('cases.dashboard'))
+    from app.email import send_email_result, render_named_template
     subject = request.form.get('subject', '').strip()
     body = request.form.get('body', '').strip()
+    template_id = request.form.get('email_template', '').strip()
+    if template_id:
+        template = EmailTemplate.query.get(int(template_id)) \
+            if template_id.isdigit() else None
+        if template is None:
+            flash('Unknown email template')
+            return redirect(url_for('cases.view_case', case_id=case_id))
+        subject, body = render_named_template(
+            template.name, template.subject, template.body,
+            case_id=case.id, title=case.title, recipient=case.submitted_for
+            or case.user.email)
     if not subject or not body:
         flash('Subject and body are required')
         return redirect(url_for('cases.view_case', case_id=case_id))
@@ -1188,11 +1202,17 @@ def email_customer(case_id):
         return redirect(url_for('cases.view_case', case_id=case_id))
     log_audit('case_email', target_type='Case', target_id=case.id,
               details=f'to={to} subject="{subject}" by={current_user.username}')
-    sent = send_email(to, f'[Case #{case.id}] {subject}', body, case_id=case.id)
-    if sent:
+    sent, status = send_email_result(
+        to, f'[Case #{case.id}] {subject}', body, case_id=case.id)
+    if status == 'sent':
         flash(f'Email sent to {to}')
+    elif status == 'logged':
+        flash(f'Email for {to} was logged locally (SMTP is not configured)')
+    elif status == 'disabled':
+        flash('Email delivery is disabled (EMAIL_ENABLED=false)', 'error')
     else:
-        flash('Email could not be sent. Please check the org SMTP settings.', 'error')
+        flash('Email could not be sent. Please check the org SMTP settings.',
+              'error')
     return redirect(url_for('cases.view_case', case_id=case_id))
 
 

@@ -290,3 +290,15 @@ class AdminCreateUserForm(FlaskForm):
     def validate_confirm_password(form, field):
         if field.data != form.password.data:
             raise ValidationError('Passwords do not match.')
+
+
+class EmailTestForm(FlaskForm):
+    recipient = StringField('Recipient', validators=[DataRequired(), Email()])
+    subject = StringField('Subject', validators=[DataRequired(), Length(max=300)])
+    body = TextAreaField('Body', validators=[DataRequired()])
+
+
+class EmailTemplateForm(FlaskForm):
+    name = StringField('Name', validators=[DataRequired(), Length(max=80)])
+    subject = StringField('Subject', validators=[DataRequired(), Length(max=300)])
+    body = TextAreaField('Body', validators=[DataRequired()])

@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-md-8">
+        <div class="card">
+            <div class="card-header"><h3><i class="fas fa-paper-plane"></i> Send Test Email</h3></div>
+            <div class="card-body">
+                {% if result %}
+                <div class="alert {{ 'alert-success' if result.delivered else 'alert-warning' }}">
+                    Delivery status: <strong>{{ result.status }}</strong>
+                    {% if result.status == 'logged' %}(SMTP is not configured; the message was recorded in the outbox only.){% endif %}
+                </div>
+                {% endif %}
+                <form method="POST">
+                    {{ form.hidden_tag() }}
+                    <div class="mb-3">{{ form.recipient.label(class="form-label") }}{{ form.recipient(class="form-control") }}</div>
+                    <div class="mb-3">{{ form.subject.label(class="form-label") }}{{ form.subject(class="form-control") }}</div>
+                    <div class="mb-3">{{ form.body.label(class="form-label") }}{{ form.body(class="form-control", rows=6) }}</div>
+                    <button type="submit" class="btn btn-primary">Send test email</button>
+                    <a class="btn btn-secondary" href="{{ url_for('admin.org_settings') }}">Back</a>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

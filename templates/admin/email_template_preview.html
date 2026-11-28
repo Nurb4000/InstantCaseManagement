@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>Preview: {{ template.name }}</h2>
+<div class="card mb-3">
+    <div class="card-header">Subject</div>
+    <div class="card-body"><code>{{ subject }}</code></div>
+</div>
+<div class="card mb-3">
+    <div class="card-header">Body</div>
+    <div class="card-body"><pre style="white-space: pre-wrap;">{{ body }}</pre></div>
+</div>
+<a class="btn btn-secondary" href="{{ url_for('admin.email_templates') }}">Back</a>
+{% endblock %}

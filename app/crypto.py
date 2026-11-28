@@ -44,12 +44,25 @@ def _warn_once(message):
             print(f"[security] {message}")
 
 
+def _required():
+    """L6: deployments may require encryption instead of the legacy fallback."""
+    return os.environ.get('SMTP_ENCRYPTION_REQUIRED', '').strip().lower() in (
+        '1', 'true', 'yes', 'on')
+
+
 def encrypt_plaintext(plaintext):
-    """Encrypt ``plaintext``; return unchanged (with warning) if no key set."""
+    """Encrypt ``plaintext``; return unchanged (with warning) if no key set.
+
+    With ``SMTP_ENCRYPTION_REQUIRED=1`` an absent key is a hard configuration
+    error instead of a silent plaintext write.
+    """
     if not plaintext:
         return plaintext
     key = _key()
     if not key:
+        if _required():
+            raise RuntimeError(
+                'SMTP_ENCRYPTION_REQUIRED is set but SMTP_ENCRYPTION_KEY is missing.')
         _warn_once('SMTP_ENCRYPTION_KEY not set — sensitive values stored in plaintext.')
         return plaintext
     return Fernet(key).encrypt(plaintext.encode()).decode()
@@ -57,15 +70,28 @@ def encrypt_plaintext(plaintext):
 
 def decrypt_or_plain(token):
     """Decrypt a stored token; fall back to the raw value if undecryptable
-    (legacy plaintext, missing key, or rotated key)."""
+    (legacy plaintext, missing key, or rotated key).
+
+    L6: key-rotation failures are no longer silent — they are logged loudly,
+    and ``SMTP_ENCRYPTION_REQUIRED=1`` turns them into a hard error so the
+    operator must re-enter the credential under the current key.
+    """
     if not token:
         return token
     key = _key()
     if not key:
+        if _required():
+            raise RuntimeError(
+                'SMTP_ENCRYPTION_REQUIRED is set but SMTP_ENCRYPTION_KEY is missing.')
         return token
     try:
         return Fernet(key).decrypt(token.encode()).decode()
-    except Exception:
-        # Either legacy plaintext or a key rotation we can't recover from.
-        # Return as-is so the caller sees the stored value rather than crashing.
+    except Exception as exc:
+        message = ('Cannot decrypt stored SMTP credential with the current '
+                   f'SMTP_ENCRYPTION_KEY ({type(exc).__name__}); legacy plaintext '
+                   'or a rotated key. Re-enter the password in Organization Settings.')
+        _warn_once(message)
+        if _required():
+            raise RuntimeError(message) from exc
+        # Legacy deployments still work, but the degradation is now visible.
         return token

@@ -1,10 +1,28 @@
+import logging
+import os
 import smtplib
 from datetime import datetime
 from email.mime.text import MIMEText
-from app import db
-from app.models import OrgSetting, EmailLog
+
+from app import crypto, db
+from app.models import EmailLog, EmailTemplate, OrgSetting
 from app.notifications import create_notification, wants_email
-from app import crypto
+
+logger = logging.getLogger(__name__)
+
+
+def _env_flag(name, default=True):
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        return default
+    return value.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _env_int(name, default, minimum=1, maximum=300):
+    try:
+        return max(minimum, min(maximum, int(os.environ.get(name, default))))
+    except (TypeError, ValueError):
+        return default
 
 
 def _get_smtp_config():
@@ -20,49 +38,85 @@ def _get_smtp_config():
     }
 
 
-def send_email(to, subject, body, case_id=None, log_body=True):
-    """Send (or, with no SMTP configured, log) an outgoing email.
+def _log_result(to, subject, stored_body, case_id, status, error=None):
+    db.session.add(EmailLog(
+        recipient=to, subject=subject, body=stored_body, case_id=case_id,
+        direction='outgoing', status=status, error=error))
+    db.session.commit()
 
-    ``log_body=False`` is used for security-token mail so a reset or
-    verification link is not persisted in the email outbox.
+
+def send_email_result(to, subject, body, case_id=None, log_body=True):
+    """Deliver an email and return ``(delivered, status)``.
+
+    M18: delivery state is explicit — ``sent``, ``logged`` (no SMTP configured),
+    ``disabled`` or ``failed`` — so callers can give honest feedback.
+    ``log_body=False`` keeps security-token links out of the outbox.
     """
     stored_body = body if log_body else '[redacted: security token email]'
-    config = _get_smtp_config()
+    if not _env_flag('EMAIL_ENABLED', True):
+        _log_result(to, subject, stored_body, case_id, 'disabled')
+        return False, 'disabled'
+
+    try:
+        config = _get_smtp_config()
+    except RuntimeError as exc:
+        logger.error('SMTP credential configuration error: %s', exc)
+        _log_result(to, subject, stored_body, case_id, 'failed',
+                    'credential configuration error')
+        return False, 'failed'
     if not config['server'] or config['server'] == 'localhost':
-        log = EmailLog(recipient=to, subject=subject, body=stored_body,
-                       case_id=case_id)
-        db.session.add(log)
-        db.session.commit()
-        return True
+        _log_result(to, subject, stored_body, case_id, 'logged')
+        logger.info('SMTP is not configured; email to %s was logged only', to)
+        return True, 'logged'
 
     msg = MIMEText(body)
     msg['Subject'] = subject
     msg['From'] = config['from_email']
     msg['To'] = to
 
-    try:
-        with smtplib.SMTP(config['server'], config['port']) as s:
-            if config['use_tls']:
-                s.starttls()
-            if config['username'] and config['password']:
-                s.login(config['username'], config['password'])
-            s.send_message(msg)
-    except Exception:
-        log = EmailLog(
-            recipient=to, subject=subject, body=stored_body,
-            case_id=case_id, direction='outgoing'
-        )
-        db.session.add(log)
-        db.session.commit()
-        return False
+    timeout = _env_int('SMTP_TIMEOUT_S', 10)
+    retries = _env_int('SMTP_MAX_RETRIES', 1, 0, 5)
+    last_error = None
+    for attempt in range(retries + 1):
+        try:
+            with smtplib.SMTP(config['server'], config['port'],
+                              timeout=timeout) as s:
+                if config['use_tls']:
+                    s.starttls()
+                if config['username'] and config['password']:
+                    s.login(config['username'], config['password'])
+                s.send_message(msg)
+            _log_result(to, subject, stored_body, case_id, 'sent')
+            return True, 'sent'
+        except (smtplib.SMTPException, OSError) as exc:
+            last_error = type(exc).__name__
+            logger.warning('SMTP send attempt %s/%s failed: %s',
+                           attempt + 1, retries + 1, last_error)
+    _log_result(to, subject, stored_body, case_id, 'failed', last_error)
+    return False, 'failed'
 
-    log = EmailLog(
-        recipient=to, subject=subject, body=stored_body,
-        case_id=case_id, direction='outgoing'
-    )
-    db.session.add(log)
-    db.session.commit()
-    return True
+
+def send_email(to, subject, body, case_id=None, log_body=True):
+    """Backward-compatible boolean wrapper around :func:`send_email_result`."""
+    return send_email_result(to, subject, body, case_id=case_id,
+                             log_body=log_body)[0]
+
+
+def send_test_email(to):
+    """M18: admin-triggered SMTP verification."""
+    return send_email_result(
+        to, 'Case-Tool SMTP test',
+        'This message confirms your Case-Tool SMTP settings are working.')
+
+
+def render_named_template(name, default_subject='', default_body='', **context):
+    """M18: render an admin-editable template, falling back to built-in text."""
+    try:
+        return EmailTemplate.render(name, default_subject, default_body,
+                                    **context)
+    except Exception:
+        logger.exception('Invalid email template %s; using default', name)
+        return default_subject, default_body
 
 
 def _case_summary(case):
