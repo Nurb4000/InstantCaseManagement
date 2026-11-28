@@ -1,5 +1,7 @@
 import os
 from flask import Flask
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import LoginManager
 from flask_migrate import Migrate
@@ -39,6 +41,31 @@ def _is_weak_secret(key):
     if lowered in _WEAK_SECRETS:
         return True
     return any(token in lowered for token in _WEAK_SECRET_PATTERNS)
+
+
+@event.listens_for(Engine, 'connect')
+def _configure_sqlite_connection(dbapi_connection, connection_record):
+    """M21: enable declared FK policies and tolerate concurrent writers.
+
+    SQLite ignores foreign keys unless *every* connection opts in, so the
+    listener is registered on the Engine class before any engine is created.
+    WAL lets readers and the background scheduler coexist with web workers;
+    it is skipped for in-memory/temporary databases where it is unsupported.
+    """
+    import sqlite3
+
+    if not isinstance(dbapi_connection, sqlite3.Connection):
+        return
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute('PRAGMA foreign_keys=ON')
+        cursor.execute('PRAGMA busy_timeout=30000')
+        try:
+            cursor.execute('PRAGMA journal_mode=WAL')
+        except sqlite3.DatabaseError:
+            pass  # e.g. in-memory DB — no WAL to enable
+    finally:
+        cursor.close()
 
 
 def _is_flask_db_command():
@@ -174,6 +201,22 @@ def _seed_initial_data(app):
             )
 
 
+def _configure_logging(app):
+    """M22: optional rotating request log file (stderr logging stays intact)."""
+    log_file = os.environ.get('LOG_FILE')
+    if not log_file:
+        return
+    import logging
+    from logging.handlers import RotatingFileHandler
+
+    handler = RotatingFileHandler(log_file, maxBytes=10 * 1024 * 1024,
+                                  backupCount=5)
+    handler.setFormatter(logging.Formatter(
+        '%(asctime)s %(levelname)s [%(process)d] %(message)s'))
+    app.logger.addHandler(handler)
+    app.logger.setLevel(logging.INFO)
+
+
 def create_app(testing=False):
     app = Flask(__name__, template_folder='../templates')
     # S1: fail closed if SECRET_KEY is missing or weak outside of tests.
@@ -193,9 +236,11 @@ def create_app(testing=False):
             )
     else:
         app.config['SECRET_KEY'] = secret_key
-    app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get(
-        'DATABASE_URL', 'sqlite:///instant_call_center.db'
-    )
+    database_uri = os.environ.get('DATABASE_URL', 'sqlite:///instant_call_center.db')
+    app.config['SQLALCHEMY_DATABASE_URI'] = database_uri
+    if database_uri.startswith('sqlite'):
+        # M21: wait up to 30s instead of failing immediately on a locked DB.
+        app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {'connect_args': {'timeout': 30}}
     app.config['UPLOAD_FOLDER'] = os.environ.get(
         'UPLOAD_FOLDER', os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'uploads')
     )
@@ -203,6 +248,7 @@ def create_app(testing=False):
     app.config['WTF_CSRF_ENABLED'] = True
     app.config['TESTING'] = testing
 
+    _configure_logging(app)
     os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 
     db.init_app(app)
@@ -218,6 +264,7 @@ def create_app(testing=False):
     from app.routes.chat import chat_bp
     from app.routes.reports import reports_bp
     from app.routes.knowledge import knowledge_bp
+    from app.routes.health import health_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(cases_bp)
@@ -225,6 +272,7 @@ def create_app(testing=False):
     app.register_blueprint(chat_bp)
     app.register_blueprint(reports_bp)
     app.register_blueprint(knowledge_bp)
+    app.register_blueprint(health_bp)
 
     # F3: force users whose admin-reset password hasn't been changed yet to set a
     # new one before they can use the app. Registered at app scope so it applies
@@ -244,6 +292,29 @@ def create_app(testing=False):
                 and request.endpoint not in _FORCED_RESET_ALLOWED_ENDPOINTS
                 and not request.path.startswith('/static')):
             return redirect(url_for('auth.change_password'))
+
+    # M22: correlate a request with its log lines. Callers may supply an ID
+    # (trusted proxy/trace header); otherwise we mint one and echo it back.
+    @app.before_request
+    def _assign_request_id():
+        from flask import g, request
+        import uuid
+
+        supplied = (request.headers.get('X-Request-ID') or '').strip()
+        g.request_id = supplied[:64] if supplied else uuid.uuid4().hex
+
+    @app.after_request
+    def _log_request(response):
+        from flask import g, request
+
+        request_id = getattr(g, 'request_id', '-')
+        response.headers['X-Request-ID'] = request_id
+        if not request.path.startswith('/static'):
+            app.logger.info(
+                'request_id=%s method=%s path=%s status=%s remote=%s',
+                request_id, request.method, request.path,
+                response.status_code, request.remote_addr)
+        return response
 
     # ------------------------------------------------------------------
     # Timezone policy (see Q4 in findings/Case-Tool-Findings.md).

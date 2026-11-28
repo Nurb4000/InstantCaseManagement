@@ -32,6 +32,9 @@ uploads/*
 .idea/
 .vscode/
 
+# M22: local backup snapshots
+backups/
+
 # Test / coverage artifacts
 .pytest_cache/
 .coverage

@@ -65,6 +65,7 @@ start in production with a short or placeholder `SECRET_KEY`.
 | `SECRET_KEY_ALLOW_WEAK` | false | Escape hatch for local development only |
 | `DATABASE_URL` | `sqlite:///instant_call_center.db` | SQLAlchemy database URL |
 | `UPLOAD_FOLDER` | `uploads` | Attachment storage directory |
+| `LOG_FILE` | *(unset)* | Optional rotating (10 MB × 5) request log; stderr logging always stays on |
 | `ADMIN_CREATE` | false | Create the initial admin on startup |
 | `ADMIN_PASSWORD` | *(unset)* | Password for that initial admin; must be strong |
 | `ALLOW_SELF_REGISTRATION` | true | Set to `false` to require admin-created accounts |
@@ -103,8 +104,28 @@ submitted. Soft-deleted cases are excluded.
   process. Migrations and the SLA/OLA/retention scheduler also start inside
   `create_app()`, so use a single gunicorn worker for SQLite installs or run the
   app with the scheduler disabled in web workers.
-- Back up both the SQLite file (e.g. `sqlite3 db ".backup backup.db"`) and the
-  `uploads/` directory; attachments live on disk.
-- Health check: `GET /health` returns JSON with database status.
-- For concurrency beyond a small team, move to PostgreSQL and add explicit
-  indexes on the busiest `case` columns.
+- SQLite connections enforce declared foreign keys, use a 30-second busy timeout
+  and WAL mode (M21). WAL still allows only one writer at a time; for concurrency
+  beyond a small team, move to PostgreSQL and add explicit indexes on the busiest
+  `case` columns.
+- Health check: `GET /health` is unauthenticated and returns JSON with database
+  status (`200` when healthy, `503` when the DB query fails). Every response
+  carries an `X-Request-ID` header; clients may supply their own ID (max 64
+  characters) to correlate logs. Set `LOG_FILE` for a rotating request log, or
+  send stderr to your log collector. Optional error monitoring (e.g. Sentry) can
+  be attached by the host; no SDK is bundled.
+- **Backups (M22):** durable state is the SQLite file plus `uploads/`. Take both
+  together with the bundled script (safe while the app is running):
+
+  ```sh
+  DB_PATH=instance/instant_call_center.db \
+  UPLOAD_FOLDER=uploads BACKUP_DIR=backups KEEP_BACKUPS=14 \
+  python scripts/backup.py
+  ```
+
+  It writes `instant_call_center_<UTC timestamp>.db` (SQLite online backup) and
+  `uploads_<timestamp>.tar.gz`, then prunes older pairs. A simple cron entry:
+  `0 2 * * * cd /path/to/app && /path/to/.venv/bin/python scripts/backup.py >> backups/backup.log 2>&1`.
+  To restore, stop the app, replace the DB file and unpack the matching uploads
+  archive, then restart. For PostgreSQL, use `pg_dump` plus the same uploads
+  archive.
