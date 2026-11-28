@@ -37,11 +37,19 @@ def user_group_ids(user):
 
 
 def _search_filter(query, q, field='all'):
+    """M9: one filter set for every case list and its CSV export.
+
+    Related tables are matched with correlated EXISTS clauses rather than
+    implicit joins, so the "All Fields" search cannot multiply rows or match a
+    case because of an unrelated user/group row.
+    """
     if not q:
         return query
     like = f'%{q}%'
     Submitter = db.aliased(User)
     Assignee = db.aliased(User)
+    GroupAlias = db.aliased(Group)
+    StateAlias = db.aliased(CaseState)
     field_map = {
         'title': Case.title.ilike(like),
         'description': Case.description.ilike(like),
@@ -49,20 +57,20 @@ def _search_filter(query, q, field='all'):
         'category': Case.category.ilike(like),
         'status': Case.status.ilike(like),
         'submitted_for': Case.submitted_for.ilike(like),
+        'priority': Case.priority.ilike(like),
         'id': Case.id == (int(q) if q.isdigit() else 0),
-        'submitted_by': Submitter.username.ilike(like),
-        'assigned_to': Assignee.username.ilike(like),
-        'group': Group.name.ilike(like),
-        'ola': Case.ola_status == q.lower(),
-        'sla': Case.sla_status == q.lower(),
+        'submitted_by': db.exists().where(db.and_(
+            Submitter.id == Case.user_id, Submitter.username.ilike(like))),
+        'assigned_to': db.exists().where(db.and_(
+            Assignee.id == Case.assigned_to_id, Assignee.username.ilike(like))),
+        'group': db.exists().where(db.and_(
+            GroupAlias.id == Case.assignment_group_id, GroupAlias.name.ilike(like))),
+        'state': db.exists().where(db.and_(
+            StateAlias.id == Case.state_id, StateAlias.name.ilike(like))),
+        'ola': Case.ola_status.ilike(like),
+        'sla': Case.sla_status.ilike(like),
     }
     if field in field_map:
-        if field == 'submitted_by':
-            return query.join(Submitter, Case.user_id == Submitter.id).filter(field_map[field])
-        if field == 'assigned_to':
-            return query.outerjoin(Assignee, Case.assigned_to_id == Assignee.id).filter(field_map[field])
-        if field == 'group':
-            return query.outerjoin(Group, Case.assignment_group_id == Group.id).filter(field_map[field])
         return query.filter(field_map[field])
     return query.filter(db.or_(*field_map.values()))
 
@@ -347,16 +355,28 @@ def notifications_read_all():
 
 
 def _csv_response(cases, filename):
+    """M5/M9: every case list exports the same, triage-complete columns."""
+    def hours(value):
+        return '' if value is None else f'{value:.2f}'
+
     rows = [['ID', 'Title', 'Description', 'Submitted By', 'Submitted For',
              'Assigned To', 'Group', 'State', 'Status', 'Type', 'Category',
-             'Created', 'Resolved']]
+             'Created', 'Resolved', 'Priority', 'SLA Status',
+             'SLA Remaining (h)', 'SLA Paused (s)', 'OLA Status',
+             'OLA Remaining (h)']]
     for c in cases:
+        # Exports may be generated from a POST (bulk export) where the timer
+        # columns have not been refreshed; don't mutate rows just to export.
         rows.append([c.id, c.title, c.description, c.user.username,
                      c.submitted_for or '',
                      c.assigned_to.username if c.assigned_to else '',
                      c.assignment_group.name if c.assignment_group else '',
                      c.state.name if c.state else '', c.status, c.case_type,
-                     c.category, c.created_date, c.resolved_date or ''])
+                     c.category, c.created_date, c.resolved_date or '',
+                     c.priority or '', c.sla_status or '',
+                     hours(get_sla_remaining_hours(c)),
+                     c.sla_total_paused_seconds or 0,
+                     c.ola_status or '', hours(get_ola_remaining_hours(c))])
     return csv_response(rows, filename)
 
 

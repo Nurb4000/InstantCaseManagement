@@ -28,6 +28,10 @@
             <option value="submitted_by" {{ 'selected' if field == 'submitted_by' }}>Submitted By</option>
             <option value="assigned_to" {{ 'selected' if field == 'assigned_to' }}>Assigned To</option>
             <option value="group" {{ 'selected' if field == 'group' }}>Group</option>
+            <option value="priority" {{ 'selected' if field == 'priority' }}>Priority</option>
+            <option value="state" {{ 'selected' if field == 'state' }}>State</option>
+            <option value="sla" {{ 'selected' if field == 'sla' }}>SLA</option>
+            <option value="ola" {{ 'selected' if field == 'ola' }}>OLA</option>
         </select>
         <input type="text" name="q" class="form-control form-control-sm" style="width: 180px;" placeholder="Search..." value="{{ q or '' }}">
         <input type="date" name="date_from" class="form-control form-control-sm" style="width: auto;" value="{{ date_from or '' }}" title="From date">
@@ -94,6 +98,8 @@
                 <th>Type</th>
                 <th>Category</th>
                 <th>Priority</th>
+                <th>SLA</th>
+                <th>OLA</th>
                 <th>State</th>
                 <th>Submitted By</th>
                 <th>Submitted For</th>
@@ -113,6 +119,8 @@
                 <td>{{ case.case_type }}</td>
                 <td>{{ case.category }}</td>
                 <td>{% if case.priority %}<span class="badge bg-{{ case.priority_badge_class }}">{{ case.priority_label }}</span>{% else %}<span class="text-muted">–</span>{% endif %}</td>
+                <td><span class="ola-dot ola-{{ case.sla_status if case.sla_status else 'none' }}" title="SLA {{ case.sla_status or 'N/A' }}"></span> {{ case.sla_status or '—' }}</td>
+                <td><span class="ola-dot ola-{{ case.ola_status if case.ola_status else 'none' }}" title="OLA {{ case.ola_status or 'N/A' }}"></span> {{ case.ola_status or '—' }}</td>
                 <td>{{ case.state.name if case.state else '-' }}</td>
                 <td>{{ case.user.username }}</td>
                 <td>{{ case.submitted_for or '-' }}</td>
