@@ -208,6 +208,26 @@ def test_disable_two_factor_requires_password(app):
     assert c2.get('/dashboard').status_code == 200
 
 
+def test_two_factor_setup_shows_scannable_qr(app):
+    """L1: the pending otpauth URI is rendered as a scannable QR image."""
+    import base64
+
+    from app.models import User
+
+    with app.app_context():
+        user = User(username='qruser', email='qr@example.com')
+        user.set_password('Str0ng!Passw0rd!')
+        db_add_commit(app, user)
+    c = app.test_client()
+    _login(app, c, 'qruser')
+    body = c.get('/settings/two-factor').get_data(as_text=True)
+    assert 'data:image/png;base64,' in body
+    assert 'alt="Two-factor setup QR code"' in body
+    marker = 'data:image/png;base64,'
+    encoded = body.split(marker, 1)[1].split('"', 1)[0]
+    assert base64.b64decode(encoded).startswith(b'\x89PNG')
+
+
 # --- helpers ---------------------------------------------------------------
 
 

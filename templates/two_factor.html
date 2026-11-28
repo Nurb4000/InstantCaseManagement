@@ -48,8 +48,15 @@
                         Two-factor authentication is currently off.
                     </p>
                     {% if secret %}
+                        {% if qr_data_uri %}
+                        <div class="mb-3 text-center">
+                            <p class="form-label">Scan this QR with your authenticator app:</p>
+                            <img src="{{ qr_data_uri }}" alt="Two-factor setup QR code"
+                                 class="img-fluid" style="max-width:220px;">
+                        </div>
+                        {% endif %}
                         <div class="mb-3">
-                            <p class="form-label">Enter this key manually into your
+                            <p class="form-label">Or enter this key manually into your
                                authenticator app (Google Authenticator, Authy, …):</p>
                             <code class="d-block p-2 bg-light border">{{ secret }}</code>
                             <small class="text-muted d-block mt-2 word-break">

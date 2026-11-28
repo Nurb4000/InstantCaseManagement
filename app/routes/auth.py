@@ -406,12 +406,30 @@ def two_factor_settings():
             return render_template('two_factor_recovery_codes.html', codes=codes)
         form.code.errors = ['Invalid code. Re-enter the code from your authenticator app.']
     from app.totp import provisioning_uri
+    uri = provisioning_uri(session['mfa_pending_secret'], current_user.email)
+    # L1: render the provisioning URI as a QR so users can scan it instead of
+    # transcribing a base32 key. Generated in-memory; never cached or logged.
+    qr_data_uri = None
+    try:
+        import base64
+        import io
+
+        import qrcode
+
+        image = qrcode.make(uri)
+        buffer = io.BytesIO()
+        image.save(buffer, format='PNG')
+        qr_data_uri = ('data:image/png;base64,' +
+                       base64.b64encode(buffer.getvalue()).decode('ascii'))
+    except ImportError:  # keep manual setup usable if the optional lib is absent
+        pass
     return render_template(
         'two_factor.html',
         enabled=False,
         form=form,
         secret=session.get('mfa_pending_secret'),
-        uri=provisioning_uri(session['mfa_pending_secret'], current_user.email),
+        uri=uri,
+        qr_data_uri=qr_data_uri,
     )
 
 
