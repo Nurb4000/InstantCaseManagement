@@ -189,6 +189,10 @@ class Group(db.Model):
     # M12: group-specific holidays supplement the organization-wide ones.
     holidays = db.relationship('Holiday', backref='group',
                                cascade='all, delete-orphan')
+    # N1: items are owned by a workgroup so assignment decisions have an
+    # obvious destination; deleting a group requires reassignment in the UI.
+    inventory_items = db.relationship(
+        'InventoryItem', back_populates='group', lazy='select')
     manager_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
     ola_hours = db.Column(db.Float, default=2.0)
     users = db.relationship('User', secondary=user_groups, back_populates='groups', lazy='select')
@@ -214,6 +218,31 @@ class Holiday(db.Model):
 
     def __repr__(self):
         return f'<Holiday {self.date} {self.label}>'
+
+
+class InventoryItem(db.Model):
+    """N1: a lightweight inventory record owned by a workgroup.
+
+    Names are globally unique so CSV imports and case selectors can resolve
+    an item without ambiguity. Items are never hard-deleted by case edits;
+    clearing a case's item simply NULLs the FK.
+    """
+    __tablename__ = 'inventory_item'
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(120), nullable=False, unique=True, index=True)
+    group_id = db.Column(db.Integer, db.ForeignKey(
+        'group.id', ondelete='RESTRICT'), nullable=False, index=True)
+    location = db.Column(db.String(120), nullable=True)
+    notes = db.Column(db.Text, nullable=True)
+    hidden = db.Column(db.Boolean, nullable=False, default=False,
+                       server_default='0')
+
+    group = db.relationship('Group', foreign_keys=[group_id],
+                            back_populates='inventory_items')
+
+    def __repr__(self):
+        return f'<InventoryItem {self.name}>'
 
 
 class CaseState(db.Model):
@@ -378,6 +407,11 @@ class Case(db.Model):
     # review or merge duplicates instead of silently blocking submission.
     duplicate_of_id = db.Column(db.Integer, db.ForeignKey('case.id'),
                                 nullable=True)
+    # N1: optional inventory association; one item per case, while an item
+    # may be referenced by many cases over time.
+    inventory_item_id = db.Column(
+        db.Integer, db.ForeignKey('inventory_item.id', ondelete='SET NULL'),
+        nullable=True, index=True)
 
     # M2: indexed candidate narrowing for duplicate detection, plus a fast
     # lookup of overrides that need staff review/merge.
@@ -442,6 +476,8 @@ class Case(db.Model):
     duplicate_of = db.relationship(
         'Case', remote_side=[id], foreign_keys=[duplicate_of_id],
         backref=db.backref('duplicates', lazy='select'))
+    inventory_item = db.relationship(
+        'InventoryItem', foreign_keys=[inventory_item_id])
     assignment_group = db.relationship('Group', foreign_keys=[assignment_group_id])
     assigned_to = db.relationship('User', foreign_keys=[assigned_to_id], back_populates='assigned_cases')
     user = db.relationship('User', back_populates='cases', foreign_keys=[user_id])

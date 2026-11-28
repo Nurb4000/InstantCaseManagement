@@ -26,11 +26,12 @@ def test_migrations_match_models(app):
             Case, User, Group, OrgSetting, CaseState, CaseType, CaseCategory,
             Attachment, Comment, EmailLog, SLAEvent, OLAEvent, AuditLog,
             LoginAttempt, KnowledgeArticle, Notification, RoutingRule,
+            InventoryItem,
         )
         models = [Case, User, Group, OrgSetting, CaseState, CaseType,
                   CaseCategory, Attachment, Comment, EmailLog, SLAEvent,
                   OLAEvent, AuditLog, LoginAttempt, KnowledgeArticle,
-                  Notification, RoutingRule]
+                  Notification, RoutingRule, InventoryItem]
 
         problems = []
         for model in models:
