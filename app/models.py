@@ -38,6 +38,9 @@ class User(UserMixin, db.Model):
     # F10: TOTP provisioning secret (RFC 6238). NULL/empty means two-factor is
     # disabled for this user and login proceeds after the password alone.
     totp_secret = db.Column(db.String(32), nullable=True)
+    # M20: highest TOTP counter already used to authenticate. Codes from the
+    # same 30-second step cannot be replayed on another login attempt.
+    totp_last_step = db.Column(db.Integer, nullable=True)
     # H9: bumped when a password is reset so every previously issued session
     # stops resolving (load_user compares it with the value captured at login).
     auth_version = db.Column(db.Integer, nullable=False, default=0,
@@ -77,6 +80,18 @@ class User(UserMixin, db.Model):
 
     def __repr__(self):
         return f'<User {self.username}>'
+
+
+class CaptchaChallenge(db.Model):
+    """M20: server-side CAPTCHA answers; the client session holds only an ID."""
+    __tablename__ = 'captcha_challenge'
+
+    id = db.Column(db.String(48), primary_key=True)
+    question = db.Column(db.String(64), nullable=False)
+    answer_hash = db.Column(db.String(64), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False,
+                           index=True)
+    used_at = db.Column(db.DateTime, nullable=True)
 
 
 class RecoveryCode(db.Model):

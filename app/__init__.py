@@ -227,6 +227,17 @@ def _configure_logging(app):
 
 def create_app(testing=False):
     app = Flask(__name__, template_folder='../templates')
+    # M20: only trust forwarded headers when an operator explicitly says a
+    # reverse proxy is in front of the app. Otherwise X-Forwarded-For must not
+    # be able to spoof the IP used for login throttling/CAPTCHA.
+    if _env_flag('PROXY_FIX', False):
+        from werkzeug.middleware.proxy_fix import ProxyFix
+        try:
+            hops = max(1, int(os.environ.get('TRUSTED_PROXY_HOPS', '1')))
+        except ValueError:
+            hops = 1
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops, x_proto=hops,
+                                x_host=hops, x_port=hops, x_prefix=hops)
     # S1: fail closed if SECRET_KEY is missing or weak outside of tests.
     # Tests intentionally use short keys, so enforcement is skipped there.
     secret_key = os.environ.get('SECRET_KEY')

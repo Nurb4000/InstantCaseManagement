@@ -87,6 +87,8 @@ def login():
             # and bounce to the code entry step rather than logging in yet.
             if user.totp_secret:
                 session['mfa_user_id'] = user.id
+                session['mfa_started_at'] = datetime.utcnow().isoformat()
+                session['mfa_attempts'] = 0
                 session.modified = True
                 return redirect(url_for('auth.login_mfa'))
             _start_session(user)
@@ -263,15 +265,42 @@ def logout():
     return redirect(url_for('auth.login'))
 
 
+MFA_SESSION_TTL_SECONDS = 300
+MFA_MAX_ATTEMPTS = 5
+
+
+def _clear_mfa_session():
+    for key in ('mfa_user_id', 'mfa_started_at', 'mfa_attempts'):
+        session.pop(key, None)
+    session.modified = True
+
+
 @auth_bp.route('/login/two-factor', methods=['GET', 'POST'])
+@limiter.limit('10 per minute')
 def login_mfa():
-    """F10: second-factor entry step. The password was already validated; we only
-    establish the session once a correct TOTP code is supplied."""
+    """F10/M20: second-factor entry with an expiring, rate-limited challenge."""
     if current_user.is_authenticated:
         return redirect(url_for('cases.dashboard'))
     user_id = session.get('mfa_user_id')
     if not user_id:
         # No pending verification (e.g. direct navigation) -> start over.
+        return redirect(url_for('auth.login'))
+    started_at = session.get('mfa_started_at')
+    if not started_at:
+        # Sessions created before M20 still have a pending MFA user; give them
+        # a fresh window instead of locking out an in-flight login.
+        session['mfa_started_at'] = datetime.utcnow().isoformat()
+        session.modified = True
+        expired = False
+    else:
+        try:
+            started = datetime.fromisoformat(started_at)
+            expired = (datetime.utcnow() - started).total_seconds() > MFA_SESSION_TTL_SECONDS
+        except (TypeError, ValueError):
+            expired = True
+    if expired or session.get('mfa_attempts', 0) >= MFA_MAX_ATTEMPTS:
+        _clear_mfa_session()
+        flash('Two-factor verification expired. Please login again.', 'error')
         return redirect(url_for('auth.login'))
 
     form = LoginMfaForm()
@@ -280,20 +309,41 @@ def login_mfa():
         if user is not None and not user.is_active:
             # M13: an account disabled between password and code entry cannot
             # complete the second factor.
-            session.pop('mfa_user_id', None)
+            _clear_mfa_session()
             flash('This account has been disabled. Contact an administrator.', 'error')
             return redirect(url_for('auth.login'))
-        from app.totp import verify_totp
+        from app.totp import matching_step
         from app.recovery_codes import consume_code
-        if user and (
-            (user.totp_secret and verify_totp(user.totp_secret, form.code.data))
-            or consume_code(user, form.code.data)
-        ):
-            session.pop('mfa_user_id', None)
+        step = matching_step(user.totp_secret, form.code.data) if user else None
+        # M20: a step already used for a successful login cannot be replayed.
+        verified_totp = False
+        if step is not None and (user.totp_last_step is None
+                                 or step > user.totp_last_step):
+            verified_totp = _record_totp_step(user, step)
+        if user and (verified_totp or consume_code(user, form.code.data)):
+            _clear_mfa_session()
             _start_session(user)
             return redirect(url_for('cases.dashboard'))
+        session['mfa_attempts'] = session.get('mfa_attempts', 0) + 1
+        session.modified = True
+        if session['mfa_attempts'] >= MFA_MAX_ATTEMPTS:
+            _clear_mfa_session()
+            flash('Too many failed verification attempts. Please login again.',
+                  'error')
+            return redirect(url_for('auth.login'))
         flash('Invalid verification code', 'error')
     return render_template('login_two_factor.html', form=form)
+
+
+def _record_totp_step(user, step):
+    """Persist the highest consumed TOTP counter; commit before granting access."""
+    user.totp_last_step = step
+    try:
+        db.session.commit()
+        return True
+    except Exception:
+        db.session.rollback()
+        return False
 
 
 @auth_bp.route('/settings/notifications', methods=['GET', 'POST'])
@@ -329,6 +379,7 @@ def two_factor_settings():
                 form.current_password.errors = ['Current password is incorrect']
                 return render_template('two_factor.html', enabled=True, form=form)
             current_user.totp_secret = None
+            current_user.totp_last_step = None
             _clear_recovery_codes(current_user)
             db.session.commit()
             session.pop('mfa_pending_secret', None)
@@ -349,6 +400,7 @@ def two_factor_settings():
         if secret and verify_totp(secret, form.code.data):
             from app.recovery_codes import generate_codes
             current_user.totp_secret = secret
+            current_user.totp_last_step = None
             codes = generate_codes(current_user)
             session.pop('mfa_pending_secret', None)
             return render_template('two_factor_recovery_codes.html', codes=codes)

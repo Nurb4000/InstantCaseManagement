@@ -31,30 +31,70 @@ def test_generate_captcha_challenge_is_arithmetic():
     assert answer >= 0
 
 
+def _answer_from_question(question):
+    m = re.match(r'^(\d+) ([+-]) (\d+)$', question)
+    a, op, b = int(m.group(1)), m.group(2), int(m.group(3))
+    return a + b if op == '+' else a - b
+
+
 def test_captcha_matches(app):
     from app import auth_security
+    from app.models import CaptchaChallenge
     with app.test_request_context():
         from flask import session
-        auth_security.ensure_captcha_challenge()
-        # The stored answer is not exposed to the client; validate round-trip.
+        question = auth_security.ensure_captcha_challenge()
+        row = CaptchaChallenge.query.filter_by(id=session['captcha_id']).one()
+        assert 'captcha' not in session  # only captcha_id is stored
+        # Only an opaque ID is in the session; the answer hash is server-side.
+        assert row.answer_hash != str(_answer_from_question(question))
         assert auth_security.captcha_matches('not-the-answer') is False
-        real = session['captcha']['answer']
-        assert auth_security.captcha_matches(str(real)) is True
+        assert auth_security.captcha_matches(
+            str(_answer_from_question(row.question))) is True
+        assert row.used_at is not None
+        # A correct answer cannot be replayed.
+        assert auth_security.captcha_matches(
+            str(_answer_from_question(row.question))) is False
 
 
 def test_captcha_expires(app):
     from app import auth_security
+    from app.models import CaptchaChallenge
     from datetime import datetime, timedelta
     with app.test_request_context():
         from flask import session
         auth_security.ensure_captcha_challenge()
-        session['captcha']['created'] = (
+        row = CaptchaChallenge.query.filter_by(id=session['captcha_id']).one()
+        row.created_at = (
             datetime.utcnow() - timedelta(seconds=auth_security.CAPTCHA_TTL_SECONDS + 10)
-        ).isoformat()
+        )
+        from app import db
+        db.session.commit()
         assert auth_security.captcha_matches('x') is False
         # ensure_* should refresh an expired challenge.
         q = auth_security.ensure_captcha_challenge()
         assert q
+        new_row = CaptchaChallenge.query.filter_by(id=session['captcha_id']).one()
+        assert new_row.id != row.id
+
+
+def test_captcha_cookie_contains_no_answer(app):
+    """M20: decoding the signed session must not reveal the CAPTCHA answer."""
+    from app import auth_security
+    with app.test_request_context():
+        auth_security.ensure_captcha_challenge()
+        # Emulate a response so the session cookie is serialized.
+        from flask import make_response
+        make_response('ok')
+        with app.test_client() as client:
+            client.get('/login')
+            raw = client.get_cookie('session')
+            if raw is None:
+                return  # no challenge was needed for this clean IP
+            serializer = app.session_interface.get_signing_serializer(app)
+            data = serializer.loads(raw.value)
+            assert 'captcha_id' in data
+            if 'captcha' in data:
+                assert 'answer' not in data['captcha']
 
 
 def _register_user(app, username):

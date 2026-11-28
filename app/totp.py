@@ -49,22 +49,37 @@ def totp_code(secret, now=None, step=TOTP_STEP, digits=TOTP_DIGITS):
     return _hotp(_decode_secret(secret), counter, digits)
 
 
+def matching_step(secret, code, now=None, window=1, step=TOTP_STEP,
+                  digits=TOTP_DIGITS):
+    """Return the TOTP counter that matches ``code``, or None if it does not.
+
+    M20: callers that authenticate users need the counter so a step cannot be
+    replayed within its validity window.
+    """
+    if not secret or not code:
+        return None
+    code = str(code).strip()
+    try:
+        key = _decode_secret(secret)
+    except (ValueError, TypeError):
+        return None
+    if now is None:
+        now = time.time()
+    counter = int(now) // step
+    for delta in range(-window, window + 1):
+        candidate = counter + delta
+        if _hotp(key, candidate, digits) == code:
+            return candidate
+    return None
+
+
 def verify_totp(secret, code, now=None, window=1, step=TOTP_STEP, digits=TOTP_DIGITS):
     """Validate ``code`` against ``secret``, allowing +/-``window`` steps.
 
     Returns False for empty input so a missing/blank submission never matches.
     """
-    if not secret or not code:
-        return False
-    code = str(code).strip()
-    key = _decode_secret(secret)
-    if now is None:
-        now = time.time()
-    counter = int(now) // step
-    for delta in range(-window, window + 1):
-        if _hotp(key, counter + delta, digits) == code:
-            return True
-    return False
+    return matching_step(secret, code, now=now, window=window, step=step,
+                         digits=digits) is not None
 
 
 def provisioning_uri(secret, account_name, issuer='Case-Tool'):

@@ -18,20 +18,23 @@ Follow-up (progressive CAPTCHA):
     to a victim sharing an egress IP. A progressive arithmetical CAPTCHA,
     surfaced once an IP accumulates enough failures, breaks automated brute
     force regardless of IP topology without reintroducing the account-DoS
-    vector of username lockouts. It is server-side (challenge answer stored in
-    the signed session) so it works with any client and is trivially testable.
+    vector of username lockouts. It is server-side (only an opaque challenge ID
+    is stored in the signed session) so it works with any client and is not
+    readable by the browser.
 
 All behaviour is tunable via environment variables so ops can tune to their
 threat model without code changes.
 """
+import hashlib
 import os
 import random
+import secrets
 import time
 from datetime import datetime, timedelta
 
 from flask import current_app, session
 from app import db
-from app.models import LoginAttempt
+from app.models import CaptchaChallenge, LoginAttempt
 
 # Tunables (all optional; sensible defaults below).
 FAIL_WINDOW_SECONDS = int(os.environ.get('LOGIN_FAIL_WINDOW_MIN', '15')) * 60
@@ -118,8 +121,8 @@ def apply_login_delay(ip):
 # --- Progressive CAPTCHA (S4 follow-up) -------------------------------------
 #
 # Surfaced once an IP accumulates CAPTCHA_TRIGGER_FAILURES failures within the
-# failure window. The challenge/answer live in the signed session, so there is
-# no client-side dependency and no way to scrape the answer from the HTML.
+# failure window. The answer lives server-side (CaptchaChallenge); the session
+# holds only an opaque ID, which is safe even though the cookie is merely signed.
 
 CAPTCHA_TRIGGER_FAILURES = int(os.environ.get('LOGIN_CAPTCHA_AFTER', '5'))
 CAPTCHA_TTL_SECONDS = int(os.environ.get('LOGIN_CAPTCHA_TTL_S', '120'))
@@ -147,46 +150,76 @@ def generate_captcha_challenge():
     return f'{large} - {small}', large - small
 
 
-def _captcha_is_valid(stored):
-    if not stored or 'answer' not in stored or 'created' not in stored:
-        return False
-    try:
-        created = datetime.fromisoformat(stored['created'])
-    except (ValueError, TypeError):
-        return False
-    return (datetime.utcnow() - created).total_seconds() <= CAPTCHA_TTL_SECONDS
+def _hash_captcha_answer(answer):
+    return hashlib.sha256(str(answer).encode('utf-8')).hexdigest()
+
+
+def _current_captcha():
+    """Return the live server-side challenge referenced by this session."""
+    challenge_id = session.get('captcha_id')
+    if not challenge_id:
+        return None
+    row = CaptchaChallenge.query.get(challenge_id)
+    if row is None or row.used_at is not None:
+        return None
+    if (datetime.utcnow() - row.created_at).total_seconds() > CAPTCHA_TTL_SECONDS:
+        return None
+    return row
+
+
+def _retire_captcha():
+    row = _current_captcha()
+    if row is not None:
+        row.used_at = datetime.utcnow()
+        db.session.commit()
+    session.pop('captcha_id', None)
+    session.modified = True
 
 
 def ensure_captcha_challenge():
-    """Return the current in-session challenge text, generating/refreshing one
-    if none exists or it has expired."""
-    stored = session.get('captcha')
-    if _captcha_is_valid(stored):
-        return stored['question']
+    """Return the current challenge text, minting a fresh one if needed.
+
+    M20: only an opaque ID goes into the signed client session; the answer is
+    hashed in the database and cannot be decoded from the cookie.
+    """
+    current = _current_captcha()
+    if current is not None:
+        return current.question
     question, answer = generate_captcha_challenge()
-    session['captcha'] = {
-        'question': question,
-        'answer': answer,
-        'created': datetime.utcnow().isoformat(),
-    }
+    row = CaptchaChallenge(
+        id=secrets.token_urlsafe(24), question=question,
+        answer_hash=_hash_captcha_answer(answer), created_at=datetime.utcnow())
+    db.session.add(row)
+    # Bound growth: challenges are single-use and short-lived.
+    cutoff = datetime.utcnow() - timedelta(seconds=CAPTCHA_TTL_SECONDS * 10)
+    CaptchaChallenge.query.filter(CaptchaChallenge.created_at < cutoff).delete(
+        synchronize_session=False)
+    db.session.commit()
+    session['captcha_id'] = row.id
     session.modified = True
     return question
 
 
 def regenerate_captcha_challenge():
     """Discard the current challenge and mint a fresh one (on failure)."""
-    session.pop('captcha', None)
+    _retire_captcha()
     return ensure_captcha_challenge()
 
 
 def captcha_matches(provided):
-    """True if the submitted answer matches the valid in-session challenge."""
-    stored = session.get('captcha')
-    if not _captcha_is_valid(stored):
+    """True if the submitted answer matches the live challenge, once."""
+    row = _current_captcha()
+    if row is None:
         return False
-    return str(provided or '').strip() == str(stored['answer'])
+    if row.answer_hash != _hash_captcha_answer(str(provided or '').strip()):
+        return False
+    row.used_at = datetime.utcnow()
+    db.session.commit()
+    session.pop('captcha_id', None)
+    session.modified = True
+    return True
 
 
 def clear_captcha_for_session():
     """Forget the CAPTCHA after a successful login."""
-    session.pop('captcha', None)
+    _retire_captcha()

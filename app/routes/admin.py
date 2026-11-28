@@ -436,6 +436,7 @@ def reset_password(user_id):
         RecoveryCode.query.filter_by(user_id=user.id).delete()
         totp_cleared = bool(user.totp_secret)
         user.totp_secret = None
+        user.totp_last_step = None
         # F3: force a password change on next login instead of emailing a
         # plaintext credential. Cleared in auth.change_password once set.
         user.force_password_reset = True
@@ -457,6 +458,7 @@ def disable_two_factor(user_id):
     had_totp = bool(user.totp_secret)
     RecoveryCode.query.filter_by(user_id=user.id).delete()
     user.totp_secret = None
+    user.totp_last_step = None
     db.session.commit()
     log_audit('user_disable_two_factor', target_type='User', target_id=user.id,
               details=f'username="{user.username}" had_totp={had_totp}')
