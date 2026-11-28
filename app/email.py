@@ -2,7 +2,8 @@ import smtplib
 from datetime import datetime
 from email.mime.text import MIMEText
 from app import db
-from app.models import OrgSetting, EmailLog, Notification
+from app.models import OrgSetting, EmailLog
+from app.notifications import create_notification
 from app import crypto
 
 
@@ -105,17 +106,11 @@ def notify_user_assignment(case, user):
 
 def _create_assignment_notification(case, user):
     """F7: record an in-app "case assigned" notification for ``user``."""
-    try:
-        db.session.add(Notification(
-            recipient_id=user.id,
-            case_id=case.id,
-            event_type='assigned',
-            title=f'Case #{case.id} assigned to you',
-            body=f'"{case.title}" has been assigned to you.',
-        ))
-        db.session.commit()
-    except Exception:
-        db.session.rollback()
+    create_notification(
+        case, user, 'assigned',
+        f'Case #{case.id} assigned to you',
+        f'"{case.title}" has been assigned to you.',
+    )
 
 
 def _create_breach_notification(case, event_type, title, details):
@@ -132,18 +127,8 @@ def _create_breach_notification(case, event_type, title, details):
         recipients = [u for u in case.assignment_group.users if u.is_staff]
     else:
         recipients = User.query.filter_by(is_staff=True, is_admin=True).all()
-    try:
-        for r in recipients:
-            db.session.add(Notification(
-                recipient_id=r.id,
-                case_id=case.id,
-                event_type=event_type,
-                title=title,
-                body=details or '',
-            ))
-        db.session.commit()
-    except Exception:
-        db.session.rollback()
+    for r in recipients:
+        create_notification(case, r, event_type, title, details or '')
 
 
 def notify_comment_added(comment, case, commenter):

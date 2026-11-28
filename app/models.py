@@ -161,6 +161,10 @@ class Case(db.Model):
     description = db.Column(db.Text, nullable=False)
     created_date = db.Column(db.DateTime, default=datetime.utcnow)
     resolved_date = db.Column(db.DateTime)
+    # H7: resolved cases can be reopened with an audited reason.
+    reopened_at = db.Column(db.DateTime, nullable=True)
+    reopened_by_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
+    reopen_reason = db.Column(db.Text, nullable=True)
     status = db.Column(db.String(50), default='open')
     case_type = db.Column(db.String(100))
     category = db.Column(db.String(100))
@@ -217,6 +221,7 @@ class Case(db.Model):
     assignment_group = db.relationship('Group', foreign_keys=[assignment_group_id])
     assigned_to = db.relationship('User', foreign_keys=[assigned_to_id], back_populates='assigned_cases')
     user = db.relationship('User', back_populates='cases', foreign_keys=[user_id])
+    reopened_by = db.relationship('User', foreign_keys=[reopened_by_id])
     comments = db.relationship('Comment', backref='case', lazy=True, cascade='all, delete-orphan')
     attachments = db.relationship('Attachment', backref='case', lazy=True, cascade='all, delete-orphan')
     ola_events = db.relationship('OLAEvent', backref='case', lazy=True, cascade='all, delete-orphan',

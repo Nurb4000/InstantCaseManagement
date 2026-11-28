@@ -17,6 +17,7 @@ from app.forms import CaseForm, CommentForm, AssignForm, EditCaseForm
 from app.ola import start_ola, stop_ola, restart_ola, update_ola, get_ola_elapsed, get_ola_remaining_hours
 from app.sla import start_sla, stop_sla, pause_sla, resume_sla, recalculate_sla, update_sla, get_sla_color, get_sla_pct, get_sla_remaining_hours
 from app.email import notify_group_assignment, notify_user_assignment, notify_comment_added, notify_resolution, send_email
+from app.notifications import create_notification
 from app.audit import log_audit
 
 cases_bp = Blueprint('cases', __name__)
@@ -714,6 +715,54 @@ def resolve_case(case_id):
     if not resolution_notify_ok:
         flash('Case resolved, but the resolution email could not be sent (SMTP error).', 'error')
     return redirect(url_for('cases.dashboard'))
+
+
+@cases_bp.route('/case/<int:case_id>/reopen', methods=['POST'])
+@login_required
+def reopen_case(case_id):
+    """H7: return a resolved case to the open queue with an audited reason."""
+    case = _load_case(case_id)
+    if not current_user.is_staff:
+        flash('Access denied')
+        return redirect(url_for('cases.dashboard'))
+    if not current_user.is_admin and case.assignment_group_id not in user_group_ids(current_user):
+        flash('You are not a member of this case\'s group')
+        return redirect(url_for('cases.view_case', case_id=case_id))
+    if case.status != 'resolved':
+        flash('Only resolved cases can be reopened')
+        return redirect(url_for('cases.view_case', case_id=case_id))
+    reason = (request.form.get('reopen_reason') or '').strip()
+    if not reason:
+        flash('A reason is required to reopen this case')
+        return redirect(url_for('cases.view_case', case_id=case_id))
+
+    case.status = 'open'
+    case.resolved_date = None
+    case.reopened_at = datetime.utcnow()
+    case.reopened_by_id = current_user.id
+    case.reopen_reason = reason
+    db.session.add(Comment(
+        content=f'Case reopened: {reason}',
+        user_id=current_user.id,
+        case_id=case.id,
+    ))
+    db.session.commit()
+
+    # A reopen is a fresh resolution cycle: restart the resolution clock, plus
+    # the pickup clock while the case remains unassigned.
+    start_sla(case)
+    if case.assigned_to_id is None:
+        start_ola(case)
+
+    log_audit('case_reopen', target_type='Case', target_id=case.id,
+              details=f'by={current_user.username} reason="{reason}"')
+    title = f'Case #{case.id} reopened'
+    body = f'"{case.title}" was reopened by {current_user.username}: {reason}'
+    create_notification(case, case.user, 'reopened', title, body)
+    if case.assigned_to_id:
+        create_notification(case, case.assigned_to, 'reopened', title, body)
+    flash('Case reopened')
+    return redirect(url_for('cases.view_case', case_id=case_id))
 
 
 @cases_bp.route('/case/<int:case_id>/take', methods=['POST'])

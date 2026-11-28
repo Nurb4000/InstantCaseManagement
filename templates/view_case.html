@@ -151,6 +151,22 @@
                         </a>
                     {% endif %}
                 </div>
+            {% elif current_user.is_staff and case.status == 'resolved' and (current_user.is_admin or case.assignment_group_id in current_user.groups|map(attribute='id')) %}
+                <div class="mt-3">
+                    <form method="POST" action="{{ url_for('cases.reopen_case', case_id=case.id) }}" class="d-flex align-items-center gap-2 flex-wrap">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="text" name="reopen_reason" class="form-control form-control-sm" style="width: 260px;" placeholder="Why reopen this case?" required>
+                        <button type="submit" class="btn btn-sm btn-outline-warning"
+                                onclick="return confirm('Reopen this case?')">
+                            <i class="fas fa-rotate-left"></i> Reopen Case
+                        </button>
+                    </form>
+                    {% if case.reopened_at %}
+                        <small class="text-muted d-block mt-2">
+                            Previously reopened {{ case.reopened_at | local_fmt }}{% if case.reopened_by %} by {{ case.reopened_by.username }}{% endif %}.
+                        </small>
+                    {% endif %}
+                </div>
             {% endif %}
         </div>
     </div>
