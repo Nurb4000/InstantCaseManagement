@@ -50,22 +50,35 @@
             <span class="font-weight-bold">Bulk actions:</span>
             <select name="action" id="bulkAction" class="form-select form-select-sm" style="width:auto;">
                 <option value="change_state">Change state</option>
+                <option value="change_priority">Change priority</option>
                 <option value="assign">Assign</option>
+                <option value="unassign">Unassign</option>
+                <option value="transfer">Transfer group</option>
                 <option value="resolve">Resolve</option>
+                <option value="reopen">Reopen</option>
                 <option value="delete">Soft delete</option>
+                <option value="export_selected">Export selected</option>
             </select>
-            <select name="state_id" class="form-select form-select-sm" style="width:auto;" title="Target state">
+            <select name="state_id" id="bulkState" class="form-select form-select-sm" style="width:auto;" title="Target state">
                 <option value="">State…</option>
                 {% for s in states %}<option value="{{ s.id }}">{{ s.name }}</option>{% endfor %}
             </select>
-            <select name="assigned_to" class="form-select form-select-sm" style="width:auto;" title="Assignee">
+            <select name="priority" id="bulkPriority" class="form-select form-select-sm" style="width:auto;" title="Target priority">
+                <option value="">Priority…</option>
+                {% for p in priorities %}<option value="{{ p }}">{{ p }} — {{ priority_labels[p] }}</option>{% endfor %}
+            </select>
+            <select name="assigned_to" id="bulkAssignee" class="form-select form-select-sm" style="width:auto;" title="Assignee">
                 <option value="">Assignee…</option>
                 {% for u in staff %}<option value="{{ u.id }}">{{ u.username }}</option>{% endfor %}
+            </select>
+            <select name="group_id" id="bulkGroup" class="form-select form-select-sm" style="width:auto;" title="Target group">
+                <option value="">Group…</option>
+                {% for g in groups %}<option value="{{ g.id }}">{{ g.name }}</option>{% endfor %}
             </select>
             <input type="text" name="reason" class="form-control form-control-sm" style="width:220px;" placeholder="Reason (required)">
             <button type="submit" class="btn btn-sm btn-primary"><i class="fas fa-check-double"></i> Apply</button>
         </div>
-        <small class="text-muted">Select cases below, choose an action, and apply. Resolve requires the case to be assigned to you.</small>
+        <small class="text-muted">Select cases below, choose an action, and apply. Resolve requires the case to be assigned to you; reopen only affects resolved cases.</small>
     </div>
 </form>
 
@@ -137,6 +150,24 @@
             all.addEventListener('change', function () {
                 document.querySelectorAll('input.row-select').forEach(function (cb) { cb.checked = all.checked; });
             });
+        }
+        // M4: only submit the control relevant to the chosen bulk action.
+        var action = document.getElementById('bulkAction');
+        var controls = {
+            change_state: document.getElementById('bulkState'),
+            change_priority: document.getElementById('bulkPriority'),
+            assign: document.getElementById('bulkAssignee'),
+            transfer: document.getElementById('bulkGroup')
+        };
+        function syncBulkControls() {
+            Object.keys(controls).forEach(function (name) {
+                var el = controls[name];
+                if (el) { el.disabled = name !== action.value; }
+            });
+        }
+        if (action) {
+            action.addEventListener('change', syncBulkControls);
+            syncBulkControls();
         }
     });
 </script>

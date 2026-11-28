@@ -302,10 +302,15 @@ def all_cases():
         update_sla(case)
     db.session.commit()
     states = CaseState.query.filter_by(hidden=False).order_by(CaseState.sort_order).all()
-    staff = User.query.filter_by(is_staff=True).order_by(User.username).all()
+    staff = User.query.filter(User.is_staff == True).order_by(User.username).all()
+    # M4: only offer transfer targets the actor is allowed to use.
+    groups = Group.query.order_by(Group.name).all() if current_user.is_admin else \
+        Group.query.filter(Group.id.in_(user_group_ids(current_user))).order_by(Group.name).all()
     return render_template('admin/cases.html', cases=cases, show_resolved=show_resolved,
                             q=q, field=field, date_from=date_from, date_to=date_to,
-                            states=states, staff=staff)
+                            states=states, staff=staff, groups=groups,
+                            priorities=Case.PRIORITY_LEVELS,
+                            priority_labels=Case.PRIORITY_LABELS)
 
 
 @cases_bp.route('/notifications')
@@ -717,6 +722,39 @@ def resolve_case(case_id):
     return redirect(url_for('cases.dashboard'))
 
 
+def _perform_reopen(case, reason, actor):
+    """H7/M4: shared reopen logic for the single-case and bulk routes.
+
+    Authorization and input validation stay in the caller; this function only
+    mutates the case and records the accompanying history/notifications.
+    """
+    case.status = 'open'
+    case.resolved_date = None
+    case.reopened_at = datetime.utcnow()
+    case.reopened_by_id = actor.id
+    case.reopen_reason = reason
+    db.session.add(Comment(
+        content=f'Case reopened: {reason}',
+        user_id=actor.id,
+        case_id=case.id,
+    ))
+    db.session.commit()
+
+    # A reopen is a fresh resolution cycle: restart the resolution clock, plus
+    # the pickup clock while the case remains unassigned.
+    start_sla(case)
+    if case.assigned_to_id is None:
+        start_ola(case)
+
+    log_audit('case_reopen', target_type='Case', target_id=case.id,
+              details=f'by={actor.username} reason="{reason}"')
+    title = f'Case #{case.id} reopened'
+    body = f'"{case.title}" was reopened by {actor.username}: {reason}'
+    create_notification(case, case.user, 'reopened', title, body)
+    if case.assigned_to_id:
+        create_notification(case, case.assigned_to, 'reopened', title, body)
+
+
 @cases_bp.route('/case/<int:case_id>/reopen', methods=['POST'])
 @login_required
 def reopen_case(case_id):
@@ -736,31 +774,7 @@ def reopen_case(case_id):
         flash('A reason is required to reopen this case')
         return redirect(url_for('cases.view_case', case_id=case_id))
 
-    case.status = 'open'
-    case.resolved_date = None
-    case.reopened_at = datetime.utcnow()
-    case.reopened_by_id = current_user.id
-    case.reopen_reason = reason
-    db.session.add(Comment(
-        content=f'Case reopened: {reason}',
-        user_id=current_user.id,
-        case_id=case.id,
-    ))
-    db.session.commit()
-
-    # A reopen is a fresh resolution cycle: restart the resolution clock, plus
-    # the pickup clock while the case remains unassigned.
-    start_sla(case)
-    if case.assigned_to_id is None:
-        start_ola(case)
-
-    log_audit('case_reopen', target_type='Case', target_id=case.id,
-              details=f'by={current_user.username} reason="{reason}"')
-    title = f'Case #{case.id} reopened'
-    body = f'"{case.title}" was reopened by {current_user.username}: {reason}'
-    create_notification(case, case.user, 'reopened', title, body)
-    if case.assigned_to_id:
-        create_notification(case, case.assigned_to, 'reopened', title, body)
+    _perform_reopen(case, reason, current_user)
     flash('Case reopened')
     return redirect(url_for('cases.view_case', case_id=case_id))
 
@@ -986,7 +1000,10 @@ def bulk_action():
 
     case_ids = [i for i in request.form.getlist('case_ids', type=int) if i]
     action = (request.form.get('action') or '').strip()
-    if action not in ('change_state', 'assign', 'resolve', 'delete'):
+    actions = ('change_state', 'assign', 'resolve', 'delete',
+               'change_priority', 'transfer', 'unassign', 'reopen',
+               'export_selected')
+    if action not in actions:
         flash('Invalid action')
         return redirect(url_for('cases.all_cases', **_preserve_params()))
     if not case_ids:
@@ -999,6 +1016,16 @@ def bulk_action():
         return current_user.is_admin or case.assignment_group_id in group_ids
 
     candidates = _live(Case.query).filter(Case.id.in_(case_ids)).all()
+
+    # M4: export the same authorized subset the user can act on, with the same
+    # columns as every other CSV export.
+    if action == 'export_selected':
+        exportable = [c for c in candidates if _authorized(c)]
+        exportable.sort(key=lambda c: c.priority_sort_key())
+        log_audit('case_bulk_export', target_type='Case',
+                  details=f'count={len(exportable)} by={current_user.username}')
+        return _csv_response(exportable, 'selected_cases.csv')
+
     counts = {'applied': 0, 'not_authorized': 0, 'condition_failed': 0}
     notify_failures = 0
 
@@ -1080,6 +1107,95 @@ def bulk_action():
             db.session.commit()
             log_audit('case_bulk_delete', target_type='Case', target_id=case.id,
                       details=f'name="{case.title}" by={current_user.username}')
+            counts['applied'] += 1
+
+    elif action == 'change_priority':
+        reason = (request.form.get('reason') or '').strip()
+        priority = (request.form.get('priority') or '').strip()
+        if priority not in Case.PRIORITY_LEVELS:
+            flash('Select a valid priority')
+            return redirect(url_for('cases.all_cases', **_preserve_params()))
+        if not reason:
+            flash('A reason is required to change case priority')
+            return redirect(url_for('cases.all_cases', **_preserve_params()))
+        for case in candidates:
+            if not _authorized(case):
+                counts['not_authorized'] += 1
+                continue
+            case.priority = priority
+            db.session.add(Comment(
+                content=f'Bulk priority change to {priority} ({reason})',
+                user_id=current_user.id, case_id=case.id))
+            db.session.commit()
+            log_audit('case_bulk_priority', target_type='Case', target_id=case.id,
+                      details=f'priority={priority} by={current_user.username}')
+            counts['applied'] += 1
+
+    elif action == 'transfer':
+        reason = (request.form.get('reason') or '').strip()
+        group_id = request.form.get('group_id', type=int)
+        target_group = Group.query.get(group_id) if group_id else None
+        if not target_group:
+            flash('Select a valid target group')
+            return redirect(url_for('cases.all_cases', **_preserve_params()))
+        if not current_user.is_admin and target_group.id not in group_ids:
+            flash('You can only transfer cases to groups you belong to')
+            return redirect(url_for('cases.all_cases', **_preserve_params()))
+        if not reason:
+            flash('A reason is required to transfer cases')
+            return redirect(url_for('cases.all_cases', **_preserve_params()))
+        for case in candidates:
+            if not _authorized(case):
+                counts['not_authorized'] += 1
+                continue
+            case.assignment_group_id = group_id
+            case.assigned_to_id = None
+            db.session.add(Comment(
+                content=f'Bulk transfer to {target_group.name} ({reason})',
+                user_id=current_user.id, case_id=case.id))
+            db.session.commit()
+            restart_ola(case)
+            if not notify_group_assignment(case):
+                notify_failures += 1
+            log_audit('case_bulk_transfer', target_type='Case', target_id=case.id,
+                      details=f'group="{target_group.name}" by={current_user.username}')
+            counts['applied'] += 1
+
+    elif action == 'unassign':
+        reason = (request.form.get('reason') or '').strip()
+        if not reason:
+            flash('A reason is required to unassign cases')
+            return redirect(url_for('cases.all_cases', **_preserve_params()))
+        for case in candidates:
+            if not _authorized(case):
+                counts['not_authorized'] += 1
+                continue
+            if case.assigned_to_id is None:
+                counts['condition_failed'] += 1
+                continue
+            case.assigned_to_id = None
+            db.session.add(Comment(
+                content=f'Bulk unassign ({reason})',
+                user_id=current_user.id, case_id=case.id))
+            db.session.commit()
+            start_ola(case)
+            log_audit('case_bulk_unassign', target_type='Case', target_id=case.id,
+                      details=f'by={current_user.username} reason="{reason}"')
+            counts['applied'] += 1
+
+    elif action == 'reopen':
+        reason = (request.form.get('reason') or '').strip()
+        if not reason:
+            flash('A reason is required to reopen cases')
+            return redirect(url_for('cases.all_cases', **_preserve_params()))
+        for case in candidates:
+            if not _authorized(case):
+                counts['not_authorized'] += 1
+                continue
+            if case.status != 'resolved':
+                counts['condition_failed'] += 1
+                continue
+            _perform_reopen(case, reason, current_user)
             counts['applied'] += 1
 
     if counts['applied']:
