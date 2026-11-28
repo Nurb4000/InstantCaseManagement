@@ -234,6 +234,37 @@ def test_resolved_case_search_ignores_open_and_deleted_cases(staff_client, app):
     assert 'Matching resolved cases' not in r.get_data(as_text=True)
 
 
+def test_browse_paginates_with_preserved_filters(plain_client, app, monkeypatch):
+    monkeypatch.setenv('KB_PER_PAGE', '2')
+    for i in range(5):
+        _make_article(app, title=f'Account guide {i}',
+                      body='Shared wording for pagination.', category='Account')
+    page1 = plain_client.get('/knowledge/?category=Account').get_data(as_text=True)
+    shown = sum(f'Account guide {i}' in page1 for i in range(5))
+    assert shown == 2
+    assert 'Page 1 of 3' in page1
+    assert 'page=2' in page1
+    assert 'category=Account' in page1
+
+    page2 = plain_client.get('/knowledge/?category=Account&page=2').get_data(
+        as_text=True)
+    assert 'Page 2 of 3' in page2
+    assert 'page=1' in page2 and 'page=3' in page2
+
+
+def test_search_honours_category_filter(plain_client, app, monkeypatch):
+    monkeypatch.setenv('KB_PER_PAGE', '1')
+    _make_article(app, title='Zebra password reset',
+                  body='Zebra account recovery steps.', category='Account')
+    _make_article(app, title='Zebra hardware setup',
+                  body='Zebra device installation steps.', category='Hardware')
+
+    body = plain_client.get('/knowledge/?q=zebra&category=Hardware').get_data(
+        as_text=True)
+    assert 'Zebra hardware setup' in body
+    assert 'Zebra password reset' not in body
+
+
 def test_search_rank_prefers_title_match(app):
     from app import knowledge
     with app.app_context():

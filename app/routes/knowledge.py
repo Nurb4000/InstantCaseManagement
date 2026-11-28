@@ -1,4 +1,5 @@
 """F11: knowledge-base browsing, admin management, and case promotion."""
+import os
 from datetime import datetime
 from functools import wraps
 
@@ -37,30 +38,57 @@ def _source_case(case_id):
     return case
 
 
+def _per_page():
+    """M17: bounded page size configurable without a code change."""
+    try:
+        return max(1, min(100, int(os.environ.get('KB_PER_PAGE', '12'))))
+    except (TypeError, ValueError):
+        return 12
+
+
 @knowledge_bp.route('/')
 @login_required
 def list_articles():
     q = request.args.get('q', '').strip()
     category = request.args.get('category', '').strip()
+    try:
+        page = max(1, int(request.args.get('page', 1)))
+    except (TypeError, ValueError):
+        page = 1
+    per_page = _per_page()
 
     if q:
+        # Search broadly enough to paginate, then apply the category filter to
+        # the resolved article IDs (M17). Search relevance order is preserved.
         results = knowledge.search(
-            q, user=current_user, include_cases=current_user.is_staff, limit=50
+            q, user=current_user, include_cases=current_user.is_staff,
+            limit=500,
         )
-        articles = []
-        for result in results:
-            if result['kind'] != 'article':
-                continue
-            article = KnowledgeArticle.query.get(result['id'])
-            if article is not None:
-                articles.append(article)
+        article_ids = [r['id'] for r in results if r['kind'] == 'article']
+        article_query = KnowledgeArticle.query.filter(
+            KnowledgeArticle.id.in_(article_ids),
+            KnowledgeArticle.is_published.is_(True))
+        if category:
+            article_query = article_query.filter(
+                KnowledgeArticle.category == category)
+        found = {a.id: a for a in article_query.all()}
+        ordered_articles = [found[i] for i in article_ids if i in found]
+        articles = ordered_articles[(page - 1) * per_page:page * per_page]
+        total_articles = len(ordered_articles)
         case_results = [r for r in results if r['kind'] == 'case']
+        total_cases = len(case_results)
+        pagination = None
     else:
         query = KnowledgeArticle.query.filter_by(is_published=True)
         if category:
             query = query.filter(KnowledgeArticle.category == category)
-        articles = query.order_by(KnowledgeArticle.updated_at.desc()).all()
+        page_obj = query.order_by(KnowledgeArticle.updated_at.desc()).paginate(
+            page=page, per_page=per_page, error_out=False)
+        articles = page_obj.items
+        total_articles = page_obj.total
         case_results = []
+        total_cases = 0
+        pagination = page_obj
 
     categories = [
         row[0] for row in db.session.query(KnowledgeArticle.category)
@@ -72,7 +100,9 @@ def list_articles():
 
     return render_template(
         'knowledge/list.html', articles=articles, case_results=case_results,
-        categories=categories, q=q, category=category,
+        categories=categories, q=q, category=category, page=page,
+        per_page=per_page, pagination=pagination,
+        total_articles=total_articles, total_cases=total_cases,
     )
 
 

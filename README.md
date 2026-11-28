@@ -87,6 +87,7 @@ start in production with a short or placeholder `SECRET_KEY`.
 | `CHAT_USER_SYSTEM_PROMPT` / `CHAT_STAFF_SYSTEM_PROMPT` | built-in defaults | Base prompts for the user/staff chat endpoints |
 | `CHAT_CONTEXT_MESSAGES` | 20 | Maximum prior messages replayed to the backend per turn |
 | `CHAT_HISTORY_RETENTION_DAYS` | 30 | Age at which saved server-side conversations are purged |
+| `KB_PER_PAGE` | 12 | Articles per page in the knowledge-base browse/search views |
 | `FLASK_ENV` | — | Present in the example file for compatibility; ignored by Flask 3 |
 | `AUTH_TOKEN_TTL_MIN` | 30 | Lifetime in minutes of password-reset / verification links |
 | `PROXY_FIX` | false | Set to `true` only when the app is behind a trusted reverse proxy; enables `ProxyFix` so throttling sees the real client IP |
