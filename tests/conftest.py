@@ -81,3 +81,16 @@ def plain_client(client, app):
         username = 'plainuser'
     _create_user(client, app, username, is_staff=False)
     return client
+
+
+@pytest.fixture
+def admin_client(client, app):
+    """A logged-in admin with no stored staff flag (H11: admin implies staff)."""
+    from app.models import Group
+    with app.app_context():
+        triage = Group(name='Triage')
+        sql_db.session.add(triage)
+        sql_db.session.commit()
+    _create_user(client, app, 'adminonly', is_staff=False, is_admin=True,
+                 group=triage)
+    return client

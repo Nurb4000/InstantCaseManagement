@@ -1,5 +1,6 @@
 from datetime import datetime
 from flask_login import UserMixin
+from sqlalchemy.ext.hybrid import hybrid_property
 from werkzeug.security import generate_password_hash, check_password_hash
 from app import db
 
@@ -15,7 +16,10 @@ class User(UserMixin, db.Model):
     username = db.Column(db.String(80), unique=True, nullable=False)
     email = db.Column(db.String(120), unique=True, nullable=False)
     password_hash = db.Column(db.String(128), nullable=False)
-    is_staff = db.Column(db.Boolean, default=False)
+    # H11: admin implies staff. The stored flag is still named `is_staff`, but
+    # reading/writing/filtering through the hybrid property keeps every route,
+    # query and template on the same policy without a data migration.
+    _is_staff = db.Column('is_staff', db.Boolean, default=False)
     is_admin = db.Column(db.Boolean, default=False)
     # F3: set by admin password reset; forces the user to choose a new password
     # on next login (we never email a plaintext credential). Cleared once they
@@ -33,6 +37,18 @@ class User(UserMixin, db.Model):
     notifications = db.relationship(
         'Notification', back_populates='recipient',
         foreign_keys='Notification.recipient_id', lazy='select')
+
+    @hybrid_property
+    def is_staff(self):
+        return bool(self._is_staff) or bool(self.is_admin)
+
+    @is_staff.expression
+    def is_staff(cls):
+        return db.or_(cls._is_staff.is_(True), cls.is_admin.is_(True))
+
+    @is_staff.setter
+    def is_staff(self, value):
+        self._is_staff = value
 
     def set_password(self, password):
         self.password_hash = generate_password_hash(password)
