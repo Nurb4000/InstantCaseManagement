@@ -19,6 +19,18 @@
                         <span class="badge bg-success">Enabled</span>
                         Your account is protected with two-factor authentication.
                     </p>
+                    <p class="text-muted">
+                        {{ remaining_codes|default(0) }} unused recovery code(s) remain.
+                        Each code works once if you lose your authenticator device.
+                    </p>
+                    <form method="POST" action="{{ url_for('auth.regenerate_recovery_codes') }}" class="mb-4">
+                        {{ form.hidden_tag() }}
+                        <div class="mb-3">
+                            {{ form.current_password.label(class="form-label") }}
+                            {{ form.current_password(class="form-control") }}
+                        </div>
+                        <button type="submit" class="btn btn-outline-warning">Generate new recovery codes</button>
+                    </form>
                     <form method="POST">
                         {{ form.hidden_tag() }}
                         <div class="mb-3">

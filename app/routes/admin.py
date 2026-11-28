@@ -10,8 +10,8 @@ from flask_login import login_required, current_user
 from app import db, crypto
 from app.audit import log_audit
 from app.csv_utils import csv_response
-from app.models import (User, Group, Holiday, Case, CaseState, CaseType,
-                        CaseCategory,
+from app.models import (User, Group, Holiday, RecoveryCode, Case, CaseState,
+                        CaseType, CaseCategory,
                         OrgSetting, RoutingRule, CaseStateTransition,
                         CaseStateHistory, LoginAttempt, OLAEvent)
 from app.forms import (GroupForm, UserGroupForm, CaseStateForm, HolidayForm,
@@ -431,15 +431,37 @@ def reset_password(user_id):
         user.set_password(form.new_password.data)
         # H9: admin-initiated resets also end any active sessions for that user.
         user.auth_version += 1
+        # H10: a password reset clears the bound authenticator so an admin can
+        # restore access after device loss; the action is audited below.
+        RecoveryCode.query.filter_by(user_id=user.id).delete()
+        totp_cleared = bool(user.totp_secret)
+        user.totp_secret = None
         # F3: force a password change on next login instead of emailing a
         # plaintext credential. Cleared in auth.change_password once set.
         user.force_password_reset = True
         db.session.commit()
         log_audit('user_reset_password', target_type='User', target_id=user.id,
-                  details=f'username="{user.username}" force_reset=True')
+                  details=f'username="{user.username}" force_reset=True '
+                          f'totp_cleared={totp_cleared}')
         flash(f'Password reset for {user.username}; they must change it on next login.')
         return redirect(url_for('admin.view_user', user_id=user_id))
     return render_template('admin/reset_password.html', form=form, user=user)
+
+
+@admin_bp.route('/users/<int:user_id>/disable-two-factor', methods=['POST'])
+@login_required
+@admin_required
+def disable_two_factor(user_id):
+    """H10: audited admin override for lost authenticator devices."""
+    user = User.query.get_or_404(user_id)
+    had_totp = bool(user.totp_secret)
+    RecoveryCode.query.filter_by(user_id=user.id).delete()
+    user.totp_secret = None
+    db.session.commit()
+    log_audit('user_disable_two_factor', target_type='User', target_id=user.id,
+              details=f'username="{user.username}" had_totp={had_totp}')
+    flash(f'Two-factor authentication disabled for {user.username}')
+    return redirect(url_for('admin.view_user', user_id=user_id))
 
 
 @admin_bp.route('/users/<int:user_id>/edit', methods=['GET', 'POST'])

@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Recovery Codes — Case-Tool{% endblock %}
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-md-7">
+        <div class="card">
+            <div class="card-header"><h3 class="mb-0"><i class="fas fa-key"></i> Save Your Recovery Codes</h3></div>
+            <div class="card-body">
+                <div class="alert alert-warning">
+                    These codes are shown <strong>once</strong>. Store them somewhere safe: each one can replace a
+                    six-digit authenticator code if your device is lost. Regenerate them here if any are used or exposed.
+                </div>
+                <div class="row g-2">
+                    {% for code in codes %}
+                        <div class="col-6 col-md-4"><code class="d-block p-2 border bg-light">{{ code }}</code></div>
+                    {% endfor %}
+                </div>
+                <a href="{{ url_for('auth.two_factor_settings') }}" class="btn btn-primary mt-4">I have saved these codes</a>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

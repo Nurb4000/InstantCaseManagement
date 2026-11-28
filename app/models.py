@@ -75,6 +75,20 @@ class User(UserMixin, db.Model):
         return f'<User {self.username}>'
 
 
+class RecoveryCode(db.Model):
+    """H10: TOTP backup codes. Only hashes are persisted; each code is single-use."""
+    __tablename__ = 'recovery_code'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'),
+                        nullable=False, index=True)
+    code_hash = db.Column(db.String(64), nullable=False, unique=True, index=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    used_at = db.Column(db.DateTime, nullable=True)
+
+    user = db.relationship('User', foreign_keys=[user_id])
+
+
 class AuthToken(db.Model):
     """H9/M19: single-use, short-lived auth tokens (only SHA-256 hashes stored).
 

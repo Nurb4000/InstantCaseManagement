@@ -157,9 +157,13 @@ def test_enable_two_factor_flow(app):
     from app import totp
     code = totp.totp_code(secret)
     r = c.post('/settings/two-factor', data={'code': code}, follow_redirects=False)
-    assert r.status_code == 302  # redirected after success
+    assert r.status_code == 200  # one-time recovery codes are shown
+    assert 'Save Your Recovery Codes' in r.get_data(as_text=True)
     with app.app_context():
         assert U.query.filter_by(username='en').first().totp_secret == secret
+        from app.models import RecoveryCode
+        assert RecoveryCode.query.filter_by(
+            user_id=U.query.filter_by(username='en').first().id).count() == 10
 
     # Now login enforces the second factor.
     c2 = app.test_client()

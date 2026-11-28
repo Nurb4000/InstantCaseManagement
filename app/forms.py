@@ -129,8 +129,8 @@ class ChangePasswordForm(FlaskForm):
 
 
 class LoginMfaForm(FlaskForm):
-    # F10: the second-factor code entered on the post-password verification step.
-    code = StringField('Verification Code', validators=[DataRequired(), Length(min=6, max=6)])
+    # F10/H10: a 6-digit TOTP code or a 10-character backup code.
+    code = StringField('Verification Code', validators=[DataRequired(), Length(min=6, max=32)])
 
 
 class StateTransitionForm(FlaskForm):

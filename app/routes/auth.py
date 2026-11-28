@@ -23,6 +23,12 @@ def _start_session(user):
     session.modified = True
 
 
+def _clear_recovery_codes(user):
+    """H10: discard backup codes when 2FA is disabled or regenerated."""
+    from app.models import RecoveryCode
+    RecoveryCode.query.filter_by(user_id=user.id).delete()
+
+
 @login_manager.user_loader
 def load_user(user_id):
     # M13: a disabled account's existing session/cookie must stop working
@@ -231,7 +237,11 @@ def login_mfa():
             flash('This account has been disabled. Contact an administrator.', 'error')
             return redirect(url_for('auth.login'))
         from app.totp import verify_totp
-        if user and user.totp_secret and verify_totp(user.totp_secret, form.code.data):
+        from app.recovery_codes import consume_code
+        if user and (
+            (user.totp_secret and verify_totp(user.totp_secret, form.code.data))
+            or consume_code(user, form.code.data)
+        ):
             session.pop('mfa_user_id', None)
             _start_session(user)
             return redirect(url_for('cases.dashboard'))
@@ -263,19 +273,22 @@ def notification_settings():
 @auth_bp.route('/settings/two-factor', methods=['GET', 'POST'])
 @login_required
 def two_factor_settings():
-    """F10: self-service enable/disable of TOTP two-factor authentication."""
+    """F10/H10: self-service enable/disable of TOTP two-factor authentication."""
     if current_user.totp_secret:
+        from app.recovery_codes import remaining_count
         form = TwoFactorDisableForm()
         if form.validate_on_submit():
             if not current_user.check_password(form.current_password.data):
                 form.current_password.errors = ['Current password is incorrect']
                 return render_template('two_factor.html', enabled=True, form=form)
             current_user.totp_secret = None
+            _clear_recovery_codes(current_user)
             db.session.commit()
             session.pop('mfa_pending_secret', None)
             flash('Two-factor authentication disabled')
             return redirect(url_for('auth.two_factor_settings'))
-        return render_template('two_factor.html', enabled=True, form=form)
+        return render_template('two_factor.html', enabled=True, form=form,
+                               remaining_codes=remaining_count(current_user))
 
     # Disabled: mint a pending secret (shown to the user) unless one exists.
     if not session.get('mfa_pending_secret'):
@@ -287,11 +300,11 @@ def two_factor_settings():
         from app.totp import verify_totp
         secret = session.get('mfa_pending_secret')
         if secret and verify_totp(secret, form.code.data):
+            from app.recovery_codes import generate_codes
             current_user.totp_secret = secret
-            db.session.commit()
+            codes = generate_codes(current_user)
             session.pop('mfa_pending_secret', None)
-            flash('Two-factor authentication enabled')
-            return redirect(url_for('auth.two_factor_settings'))
+            return render_template('two_factor_recovery_codes.html', codes=codes)
         form.code.errors = ['Invalid code. Re-enter the code from your authenticator app.']
     from app.totp import provisioning_uri
     return render_template(
@@ -301,3 +314,19 @@ def two_factor_settings():
         secret=session.get('mfa_pending_secret'),
         uri=provisioning_uri(session['mfa_pending_secret'], current_user.email),
     )
+
+
+@auth_bp.route('/settings/two-factor/recovery-codes', methods=['POST'])
+@login_required
+def regenerate_recovery_codes():
+    """H10: issue a fresh set of backup codes after proving account ownership."""
+    if not current_user.totp_secret:
+        return redirect(url_for('auth.two_factor_settings'))
+    form = TwoFactorDisableForm()
+    if form.validate_on_submit() and current_user.check_password(
+            form.current_password.data):
+        from app.recovery_codes import generate_codes
+        codes = generate_codes(current_user)
+        return render_template('two_factor_recovery_codes.html', codes=codes)
+    flash('Current password is incorrect')
+    return redirect(url_for('auth.two_factor_settings'))

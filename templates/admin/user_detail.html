@@ -46,6 +46,12 @@
             <div class="card-footer d-flex flex-wrap gap-2">
                 <a href="{{ url_for('admin.edit_user', user_id=user.id) }}" class="btn btn-sm btn-primary">Edit User</a>
                 <a href="{{ url_for('admin.reset_password', user_id=user.id) }}" class="btn btn-sm btn-outline-warning">Reset Password</a>
+                {% if user.totp_secret %}
+                    <form method="POST" action="{{ url_for('admin.disable_two_factor', user_id=user.id) }}" class="d-inline">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="btn btn-sm btn-outline-danger">Disable 2FA</button>
+                    </form>
+                {% endif %}
                 {% if user.id != current_user.id and user.is_active %}
                     <form method="POST" action="{{ url_for('admin.toggle_staff', user_id=user.id) }}" class="d-inline">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
