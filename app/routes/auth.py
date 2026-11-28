@@ -145,6 +145,27 @@ def login_mfa():
     return render_template('login_two_factor.html', form=form)
 
 
+@auth_bp.route('/settings/notifications', methods=['GET', 'POST'])
+@login_required
+def notification_settings():
+    """M3: self-service in-app/email channel and event-type preferences."""
+    from app.notifications import EVENT_LABELS
+    if request.method == 'POST':
+        current_user.notify_in_app = bool(request.form.get('notify_in_app'))
+        current_user.notify_email = bool(request.form.get('notify_email'))
+        selected = [e for e in request.form.getlist('notify_events')
+                    if e in EVENT_LABELS]
+        # An empty selection means "all event types" (NULL in the DB).
+        current_user.notify_events = ','.join(selected) if selected else None
+        db.session.commit()
+        flash('Notification preferences saved')
+        return redirect(url_for('auth.notification_settings'))
+    selected = [e.strip() for e in (current_user.notify_events or '').split(',')
+                if e.strip()]
+    return render_template('notification_preferences.html',
+                           event_labels=EVENT_LABELS, selected=selected)
+
+
 @auth_bp.route('/settings/two-factor', methods=['GET', 'POST'])
 @login_required
 def two_factor_settings():

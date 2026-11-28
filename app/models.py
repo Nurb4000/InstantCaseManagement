@@ -28,6 +28,11 @@ class User(UserMixin, db.Model):
     # F10: TOTP provisioning secret (RFC 6238). NULL/empty means two-factor is
     # disabled for this user and login proceeds after the password alone.
     totp_secret = db.Column(db.String(32), nullable=True)
+    # M3: per-user notification channels. NULL notify_events means "all types";
+    # a comma-separated list opts into only those event types.
+    notify_in_app = db.Column(db.Boolean, default=True, nullable=False)
+    notify_email = db.Column(db.Boolean, default=True, nullable=False)
+    notify_events = db.Column(db.Text, nullable=True)
 
     groups = db.relationship('Group', secondary=user_groups, back_populates='users', lazy='select')
     managed_group = db.relationship('Group', back_populates='manager', lazy='select', uselist=False, foreign_keys='Group.manager_id')
@@ -261,11 +266,14 @@ class Notification(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     recipient_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
     case_id = db.Column(db.Integer, db.ForeignKey('case.id'), nullable=True, index=True)
-    # 'assigned' | 'sla_breach' | 'ola_breach'
+    # M3: workflow events — assignments, breaches, comments, resolutions,
+    # transfers, state changes, reopen and import assignments.
     event_type = db.Column(db.String(20), nullable=False)
     title = db.Column(db.String(200), nullable=False)
     body = db.Column(db.Text, nullable=True)
     is_read = db.Column(db.Boolean, default=False, nullable=False, index=True)
+    read_at = db.Column(db.DateTime, nullable=True)
+    archived_at = db.Column(db.DateTime, nullable=True, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
     recipient = db.relationship('User', back_populates='notifications', foreign_keys=[recipient_id])
@@ -273,7 +281,8 @@ class Notification(db.Model):
 
     @classmethod
     def unread_count(cls, user_id):
-        return cls.query.filter_by(recipient_id=user_id, is_read=False).count()
+        return cls.query.filter_by(recipient_id=user_id, is_read=False,
+                                   archived_at=None).count()
 
 
 class KnowledgeArticle(db.Model):

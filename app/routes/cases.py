@@ -17,7 +17,7 @@ from app.forms import CaseForm, CommentForm, AssignForm, EditCaseForm
 from app.ola import start_ola, stop_ola, restart_ola, update_ola, get_ola_elapsed, get_ola_remaining_hours
 from app.sla import start_sla, stop_sla, pause_sla, resume_sla, recalculate_sla, update_sla, get_sla_color, get_sla_pct, get_sla_remaining_hours
 from app.email import notify_group_assignment, notify_user_assignment, notify_comment_added, notify_resolution, send_email
-from app.notifications import create_notification
+from app.notifications import create_notification, EVENT_LABELS
 from app.audit import log_audit
 
 cases_bp = Blueprint('cases', __name__)
@@ -321,16 +321,36 @@ def all_cases():
                             priority_labels=Case.PRIORITY_LABELS)
 
 
+def _notification_params():
+    """Query params that must survive notification actions/pagination."""
+    return {k: request.args.get(k) for k in ('scope', 'event_type', 'page')
+            if request.args.get(k)}
+
+
 @cases_bp.route('/notifications')
 @login_required
 def notifications():
-    """F7: in-app notifications center. Staff/admin see assigned cases and SLA/
-    OLA breaches; end users see notifications about their own cases."""
+    """F7/M3: filterable notification center with archive/read management."""
     page = request.args.get('page', 1, type=int)
-    q = Notification.query.filter_by(recipient_id=current_user.id)\
-        .order_by(Notification.created_at.desc()).paginate(
+    scope = request.args.get('scope', 'inbox')
+    event_type = request.args.get('event_type', '').strip()
+    query = Notification.query.filter_by(recipient_id=current_user.id)
+    if scope == 'unread':
+        query = query.filter_by(is_read=False, archived_at=None)
+    elif scope == 'read':
+        query = query.filter_by(is_read=True, archived_at=None)
+    elif scope == 'archived':
+        query = query.filter(Notification.archived_at.isnot(None))
+    else:
+        scope = 'inbox'
+        query = query.filter_by(archived_at=None)
+    if event_type:
+        query = query.filter_by(event_type=event_type)
+    q = query.order_by(Notification.created_at.desc()).paginate(
         page=page, per_page=25, error_out=False)
-    return render_template('notifications.html', items=q.items, pagination=q)
+    return render_template('notifications.html', items=q.items, pagination=q,
+                           scope=scope, event_type=event_type,
+                           event_labels=EVENT_LABELS)
 
 
 @cases_bp.route('/notifications/<int:notif_id>/read', methods=['POST'])
@@ -341,16 +361,56 @@ def notification_read(notif_id):
         flash('Access denied')
         return redirect(url_for('cases.notifications'))
     notif.is_read = True
+    notif.read_at = notif.read_at or datetime.utcnow()
     db.session.commit()
-    return redirect(url_for('cases.notifications', page=request.args.get('page', 1, type=int)))
+    return redirect(url_for('cases.notifications', **_notification_params()))
 
 
 @cases_bp.route('/notifications/read-all', methods=['POST'])
 @login_required
 def notifications_read_all():
-    Notification.query.filter_by(recipient_id=current_user.id, is_read=False).update({'is_read': True})
+    Notification.query.filter_by(recipient_id=current_user.id, is_read=False,
+                                 archived_at=None).update(
+        {'is_read': True, 'read_at': datetime.utcnow()}, synchronize_session=False)
     db.session.commit()
-    return redirect(url_for('cases.notifications'))
+    return redirect(url_for('cases.notifications', **_notification_params()))
+
+
+@cases_bp.route('/notifications/<int:notif_id>/archive', methods=['POST'])
+@login_required
+def notification_archive(notif_id):
+    notif = Notification.query.get_or_404(notif_id)
+    if notif.recipient_id != current_user.id:
+        flash('Access denied')
+        return redirect(url_for('cases.notifications'))
+    notif.archived_at = datetime.utcnow()
+    db.session.commit()
+    flash('Notification archived')
+    return redirect(url_for('cases.notifications', **_notification_params()))
+
+
+@cases_bp.route('/notifications/<int:notif_id>/restore', methods=['POST'])
+@login_required
+def notification_restore(notif_id):
+    notif = Notification.query.get_or_404(notif_id)
+    if notif.recipient_id != current_user.id:
+        flash('Access denied')
+        return redirect(url_for('cases.notifications'))
+    notif.archived_at = None
+    db.session.commit()
+    flash('Notification restored to inbox')
+    return redirect(url_for('cases.notifications', **_notification_params()))
+
+
+@cases_bp.route('/notifications/archive-read', methods=['POST'])
+@login_required
+def notifications_archive_read():
+    Notification.query.filter_by(recipient_id=current_user.id, is_read=True,
+                                 archived_at=None).update(
+        {'archived_at': datetime.utcnow()}, synchronize_session=False)
+    db.session.commit()
+    flash('Read notifications archived')
+    return redirect(url_for('cases.notifications', **_notification_params()))
 
 
 
@@ -572,6 +632,13 @@ def edit_case(case_id):
         # SLA handling — H4: use the same configurable helper as bulk changes.
         if state_changed:
             _apply_state_sla_effect(case, old_state_id)
+            # M3: state changes used to be email-free and invisible in the center.
+            state_label = case.state.name if case.state else 'no state'
+            for recipient in {r.id: r for r in (case.assigned_to, case.user) if r}.values():
+                create_notification(
+                    case, recipient, 'state_changed',
+                    f'Case #{case.id} state changed',
+                    f'State is now {state_label}.')
 
         # Recalculate SLA if case type changed
         if case.case_type != old_type_name:
@@ -673,12 +740,9 @@ def add_comment(case_id):
                     f'{current_user.username} added an internal note.')
             comment_notify_ok = True
         else:
+            # notify_comment_added records the matching in-app 'comment' event
+            # for the same staff recipient (M3).
             comment_notify_ok = notify_comment_added(comment, case, current_user)
-            if case.assigned_to and case.assigned_to.id != current_user.id:
-                create_notification(
-                    case, case.assigned_to, 'comment',
-                    f'New comment on case #{case.id}',
-                    f'{current_user.username} commented on "{case.title}".')
         flash('Internal note added' if is_internal else 'Comment added successfully')
         if not comment_notify_ok:
             flash('Comment added, but the notification email could not be sent (SMTP error).', 'error')
@@ -872,7 +936,11 @@ def transfer_case(case_id):
     restart_ola(case)
     log_audit('case_transfer', target_type='Case', target_id=case.id,
               details=f'group="{target_group.name}" by={current_user.username}')
-    transfer_notify_ok = notify_group_assignment(case)
+    transfer_notify_ok = notify_group_assignment(case, event_type='transferred')
+    create_notification(
+        case, case.user, 'transferred',
+        f'Case #{case.id} transferred',
+        f'"{case.title}" was transferred to "{target_group.name}".')
     flash(f'Case transferred to {target_group.name}')
     if not transfer_notify_ok:
         flash('Case transferred, but the notification email could not be sent (SMTP error).', 'error')
@@ -1095,6 +1163,12 @@ def bulk_action():
             _apply_state_sla_effect(case, old_state_id)
             log_audit('case_bulk_state', target_type='Case', target_id=case.id,
                       details=f'state_id={new_state_id} by={current_user.username}')
+            state_label = case.state.name if case.state else 'no state'
+            for recipient in {r.id: r for r in (case.assigned_to, case.user) if r}.values():
+                create_notification(
+                    case, recipient, 'state_changed',
+                    f'Case #{case.id} state changed',
+                    f'State is now {state_label}.')
             counts['applied'] += 1
 
     elif action == 'assign':
@@ -1199,7 +1273,7 @@ def bulk_action():
                 user_id=current_user.id, case_id=case.id))
             db.session.commit()
             restart_ola(case)
-            if not notify_group_assignment(case):
+            if not notify_group_assignment(case, event_type='transferred'):
                 notify_failures += 1
             log_audit('case_bulk_transfer', target_type='Case', target_id=case.id,
                       details=f'group="{target_group.name}" by={current_user.username}')
@@ -1376,6 +1450,17 @@ def import_cases():
             start_ola(case)
         if case_type:
             start_sla(case)
+        # M3: imported assignments were silent (and SMTP may be disabled).
+        if assignee:
+            create_notification(
+                case, assignee, 'import_assigned',
+                f'Case #{case.id} assigned to you by import',
+                f'"{title}" was imported and assigned to you.')
+        if group and group.manager:
+            create_notification(
+                case, group.manager, 'import_assigned',
+                f'Case #{case.id} imported for {group.name}',
+                f'"{title}" was imported into your group.')
         log_audit('case_import', target_type='Case', target_id=case.id,
                   details=f'name="{title}" type={case_type or "none"}')
         created += 1

@@ -301,8 +301,9 @@ def create_app(testing=False):
         from app.models import Notification
         try:
             unread = Notification.unread_count(current_user.id)
+            # M3: archived notifications must not reappear in the nav dropdown.
             recent = (Notification.query
-                      .filter_by(recipient_id=current_user.id)
+                      .filter_by(recipient_id=current_user.id, archived_at=None)
                       .order_by(Notification.created_at.desc())
                       .limit(5).all())
         except Exception:

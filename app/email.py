@@ -3,7 +3,7 @@ from datetime import datetime
 from email.mime.text import MIMEText
 from app import db
 from app.models import OrgSetting, EmailLog
-from app.notifications import create_notification
+from app.notifications import create_notification, wants_email
 from app import crypto
 
 
@@ -74,12 +74,12 @@ def _notify_user(user, subject, body, case_id=None):
     Returns True when no email needed sending or it was sent successfully, and
     False when an attempted send failed (Q6: so callers can surface the error).
     """
-    if user and user.email:
+    if wants_email(user) and user.email:
         return send_email(user.email, subject, body, case_id=case_id)
     return True
 
 
-def notify_group_assignment(case):
+def notify_group_assignment(case, event_type='group_assigned'):
     if not case.assignment_group or not case.assignment_group.manager:
         return True
     mgr = case.assignment_group.manager
@@ -88,6 +88,11 @@ def notify_group_assignment(case):
         f'A new case has been assigned to your group "{case.assignment_group.name}".\n\n'
         f'{_case_summary(case)}'
     )
+    # M3: group/transfer events were previously email-only.
+    create_notification(
+        case, mgr, event_type,
+        f'Case #{case.id} {event_type.replace("_", " ")}',
+        f'"{case.title}" is now assigned to "{case.assignment_group.name}".')
     return _notify_user(mgr, subject, body, case_id=case.id)
 
 
@@ -147,6 +152,10 @@ def notify_comment_added(comment, case, commenter):
         f'{commenter.username} added a comment to Case #{case.id}:\n\n'
         f'"{comment.content}"'
     )
+    create_notification(
+        case, recipient, 'comment',
+        f'New comment on case #{case.id}',
+        f'{commenter.username} commented on "{case.title}".')
     return _notify_user(recipient, subject, body, case_id=case.id)
 
 
@@ -161,6 +170,10 @@ def notify_resolution(case, reason, last_comment=None):
     if last_comment:
         body += f'\nLast comment:\n"{last_comment.content}"\n'
     body += f'\nResolution note: {reason}'
+    create_notification(
+        case, case.user, 'resolved',
+        f'Case #{case.id} resolved',
+        f'"{case.title}" has been resolved.')
     return _notify_user(case.user, subject, body, case_id=case.id)
 
 
