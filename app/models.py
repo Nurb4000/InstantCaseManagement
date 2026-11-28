@@ -15,6 +15,10 @@ class User(UserMixin, db.Model):
     id = db.Column(db.Integer, primary_key=True)
     username = db.Column(db.String(80), unique=True, nullable=False)
     email = db.Column(db.String(120), unique=True, nullable=False)
+    # M19: self-registered accounts must confirm control of this address
+    # before submitting cases. Admin-created and pre-existing users are trusted
+    # (the migration backfills a timestamp for them).
+    email_verified_at = db.Column(db.DateTime, nullable=True)
     password_hash = db.Column(db.String(128), nullable=False)
     # H11: admin implies staff. The stored flag is still named `is_staff`, but
     # reading/writing/filtering through the hybrid property keeps every route,

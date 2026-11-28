@@ -1,6 +1,7 @@
 """Shared pytest fixtures for the Case-Tool test suite."""
 import os
 import tempfile
+from datetime import datetime
 
 import pytest
 
@@ -44,6 +45,9 @@ def _create_user(client, app, username, *, is_staff=False, is_admin=False,
         u = User.query.filter_by(username=username).first()
         u.is_staff = is_staff
         u.is_admin = is_admin
+        # Test accounts are admin-approved: seed verification so they can use
+        # the case workflow (self-registering users start unverified).
+        u.email_verified_at = datetime.utcnow()
         if group is not None:
             u.groups.append(group)
         sql_db.session.commit()

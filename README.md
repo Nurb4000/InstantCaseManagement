@@ -9,7 +9,7 @@ Gunicorn is supported for larger installs; see [Deployment](#deployment).
 
 | Area | What it does |
 |---|---|
-| Accounts | Signups (optionally disabled), manual user creation, staff/admin roles, group memberships, progressive CAPTCHA and login throttling, TOTP two-factor auth with single-use recovery codes and an audited admin override (H10), self-service password reset by email (H9), forced password change after an admin reset |
+| Accounts | Signups (optionally disabled, email verification required before case submission — M19), manual user creation, staff/admin roles, group memberships, progressive CAPTCHA and login throttling, TOTP two-factor auth with single-use recovery codes and an audited admin override (H10), self-service password reset by email (H9), forced password change after an admin reset |
 | Offboarding (M13) | Disable a user in one click: login and existing sessions stop working immediately, open cases move to a chosen active colleague (or become unassigned), group memberships/manager links are cleared and the action is audited. Disabled users are filterable and can be reactivated; they never appear as assignees. Deleting a group referenced by cases/routing rules requires an explicit replacement group |
 | Cases | Submit, assign, transfer, take ownership, classify by type/category, track state, private file attachments, public comments and staff-only internal notes, email customer, priority P1–P5 with triage-first ordering; possible duplicates can be linked, reviewed and merged (M2) |
 | Routing (H6) | Admin-configurable rules match type/category/priority/submitter to a group and optional assignee; precedence + specificity decide, Triage is the fallback, and the chosen rule is audited |

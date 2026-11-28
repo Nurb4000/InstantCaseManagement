@@ -1,6 +1,7 @@
 """M4: bulk triage actions (priority, transfer, unassign, reopen, export)."""
 import csv
 import io
+from datetime import datetime
 
 from app import db
 from app.models import AuditLog, Case, Comment, Group, User
@@ -42,6 +43,7 @@ def _staff_in_group(app, client, username, group_id):
     with app.app_context():
         user = User.query.filter_by(username=username).one()
         user.is_staff = True
+        user.email_verified_at = datetime.utcnow()
         user.groups.append(Group.query.get(group_id))
         db.session.commit()
     client.post('/login', data={'username': username,

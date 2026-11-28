@@ -1,4 +1,6 @@
 """M10: guarded state transitions and structured state history."""
+from datetime import datetime
+
 from app import db
 from app.models import (AuditLog, Case, CaseCategory, CaseState, CaseStateHistory,
                         CaseStateTransition, Comment, Notification, User)
@@ -48,6 +50,7 @@ def _staff_client(client, app, username):
     with app.app_context():
         user = User.query.filter_by(username=username).first()
         user.is_staff = True
+        user.email_verified_at = datetime.utcnow()
         db.session.commit()
     client.post('/login', data={'username': username, 'password': PASSWORD},
                 follow_redirects=True)

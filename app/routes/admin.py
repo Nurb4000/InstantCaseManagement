@@ -474,11 +474,16 @@ def edit_user(user_id):
         if form.username.data != user.username and User.query.filter_by(username=form.username.data).first():
             flash('Username already taken')
             return render_template('admin/edit_user.html', form=form, user=user)
-        if form.email.data != user.email and User.query.filter_by(email=form.email.data).first():
+        from sqlalchemy import func
+        if (form.email.data.lower() != user.email.lower()
+                and User.query.filter(
+                    func.lower(User.email) == form.email.data.lower()).first()):
             flash('Email already taken')
             return render_template('admin/edit_user.html', form=form, user=user)
         old_username, old_email = user.username, user.email
         user.username = form.username.data
+        if form.email.data.lower() != user.email.lower():
+            user.email_verified_at = datetime.utcnow()  # admin vouches for the new address
         user.email = form.email.data
         db.session.commit()
         log_audit('user_edit', target_type='User', target_id=user.id,
@@ -497,12 +502,14 @@ def create_user():
         if User.query.filter_by(username=form.username.data).first():
             flash('Username already taken')
             return render_template('admin/create_user.html', form=form)
-        if User.query.filter_by(email=form.email.data).first():
+        from sqlalchemy import func
+        if User.query.filter(func.lower(User.email) == form.email.data.lower()).first():
             flash('Email already taken')
             return render_template('admin/create_user.html', form=form)
         user = User(
             username=form.username.data,
             email=form.email.data,
+            email_verified_at=datetime.utcnow(),  # M19: admin vouchs for the address
             is_staff=form.is_staff.data,
             is_admin=form.is_admin.data
         )

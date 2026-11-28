@@ -3,6 +3,7 @@ from datetime import datetime
 
 from flask import Blueprint, render_template, redirect, url_for, flash, request, session
 from flask_login import login_user, logout_user, login_required, current_user
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 
 from app import db, limiter, login_manager, auth_security
@@ -167,8 +168,11 @@ def register():
         return redirect(url_for('cases.dashboard'))
     form = RegisterForm()
     if form.validate_on_submit():
+        # M19: email addresses are unique case-insensitively so a lookalike
+        # address cannot squat another user's recovery/notification target.
         existing = User.query.filter(
-            (User.username == form.username.data) | (User.email == form.email.data)
+            (User.username == form.username.data)
+            | (func.lower(User.email) == form.email.data.lower())
         ).first()
         if existing:
             flash('Username or email already exists')
@@ -176,17 +180,60 @@ def register():
         user = User(
             username=form.username.data,
             email=form.email.data,
+            email_verified_at=None,  # M19: prove control of the address
         )
         user.set_password(form.password.data)
         try:
             db.session.add(user)
             db.session.commit()
-            flash('Registration successful. Please login.')
+            raw = issue_token(user, 'email_verification', ttl_minutes=1440)
+            link = url_for('auth.verify_email', token=raw, _external=True)
+            send_email(user.email, 'Verify your Case-Tool email address',
+                       f'Confirm this address within 24 hours:\n\n{link}\n',
+                       log_body=False)
+            flash('Registration successful. Check your email to verify your '
+                  'address, then login.')
             return redirect(url_for('auth.login'))
         except IntegrityError:
             db.session.rollback()
             flash('Username or email already exists')
     return render_template('register.html', form=form)
+
+
+@auth_bp.route('/verify-email/<token>')
+def verify_email(token):
+    """M19: confirm control of a self-registered email address."""
+    consumed = consume_token(token, 'email_verification')
+    if consumed is None:
+        flash('This verification link is invalid or has expired.')
+        return redirect(url_for('auth.login'))
+    user = consumed.user
+    user.email_verified_at = datetime.utcnow()
+    db.session.commit()
+    flash('Email address verified. You can now submit cases.')
+    return redirect(url_for('cases.dashboard') if current_user.is_authenticated
+                    else url_for('auth.login'))
+
+
+@auth_bp.route('/resend-verification', methods=['POST'])
+@login_required
+@limiter.limit('3 per minute')
+def resend_verification():
+    """M19: resend a verification link for an unverified account."""
+    if current_user.email_verified_at:
+        flash('This email address is already verified.')
+        return redirect(url_for('cases.dashboard'))
+    try:
+        raw = issue_token(current_user, 'email_verification', ttl_minutes=1440)
+    except TooManyTokens:
+        flash('Too many verification emails requested. Try again later.')
+        return redirect(url_for('cases.dashboard'))
+    link = url_for('auth.verify_email', token=raw, _external=True)
+    send_email(current_user.email, 'Verify your Case-Tool email address',
+               f'Confirm this address within 24 hours:\n\n{link}\n',
+               log_body=False)
+    flash('A new verification link has been sent.')
+    return redirect(url_for('cases.dashboard'))
 
 
 @auth_bp.route('/change_password', methods=['GET', 'POST'])

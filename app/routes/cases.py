@@ -627,6 +627,12 @@ def export_all_cases():
 @cases_bp.route('/submit_case', methods=['GET', 'POST'])
 @login_required
 def submit_case():
+    # M19: unverified self-registered accounts cannot create cases until they
+    # prove control of the address that will receive case notifications.
+    if not current_user.email_verified_at:
+        flash('Please verify your email address before submitting a case.',
+              'error')
+        return redirect(url_for('cases.dashboard'))
     form = CaseForm()
     form.case_type.choices = [('', 'Select a type')] + [(t.name, t.name) for t in CaseType.query.order_by(CaseType.sort_order).all()]
     form.category.choices = [('', 'Select a category')] + [(c.name, c.name) for c in CaseCategory.query.filter_by(hidden=False).order_by(CaseCategory.sort_order).all()]
