@@ -381,6 +381,12 @@ class Case(db.Model):
     __table_args__ = (
         db.Index('ix_case_status_created_date', 'status', 'created_date'),
         db.Index('ix_case_duplicate_of_id', 'duplicate_of_id'),
+        # M24: composite indexes for the hot dashboard/all-cases filters.
+        db.Index('ix_case_user_deleted', 'user_id', 'deleted_at'),
+        db.Index('ix_case_group_deleted', 'assignment_group_id', 'deleted_at'),
+        db.Index('ix_case_assignee_deleted', 'assigned_to_id', 'deleted_at'),
+        db.Index('ix_case_deleted_created', 'deleted_at', 'created_date'),
+        db.Index('ix_case_priority_created', 'priority', 'created_date'),
     )
 
     # F4: triage priority levels, ordered highest -> lowest for sorting/labels.

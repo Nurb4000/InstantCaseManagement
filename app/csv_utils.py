@@ -9,7 +9,7 @@ import csv
 from datetime import datetime
 from io import StringIO
 
-from flask import Response
+from flask import Response, current_app
 
 FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r')
 
@@ -37,6 +37,31 @@ def csv_response(rows, filename):
     """Build an UTF-8 BOM-prefixed CSV response from an iterable of rows."""
     return Response(csv_text(rows),
                     content_type='text/csv; charset=utf-8',
+                    headers={'Content-Disposition':
+                             f'attachment; filename={filename}'})
+
+
+def stream_csv_response(rows, filename):
+    """M24: stream CSV rows so large exports never materialise in memory.
+
+    ``rows`` may be a SQLAlchemy query using ``yield_per``. The generator runs
+    inside a captured app context because Flask closes the request context
+    before a streamed response is consumed.
+    """
+    app = current_app._get_current_object()
+
+    def generate():
+        with app.app_context():
+            out = StringIO()
+            writer = csv.writer(out)
+            yield '\ufeff'
+            for row in rows:
+                out.seek(0)
+                out.truncate(0)
+                writer.writerow([safe_cell(cell) for cell in row])
+                yield out.getvalue()
+
+    return Response(generate(), content_type='text/csv; charset=utf-8',
                     headers={'Content-Disposition':
                              f'attachment; filename={filename}'})
 

@@ -3,14 +3,17 @@ import os
 import uuid
 from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
+from types import SimpleNamespace
 from flask import Blueprint, render_template, request, redirect, url_for, flash, jsonify, send_file, current_app, Response, abort
 from flask_login import login_required, current_user
 from werkzeug.utils import secure_filename
 
 from sqlalchemy import or_, case as sql_case
+from sqlalchemy.orm import joinedload
 
 from app import db
-from app.csv_utils import csv_response, csv_text, _import_rows, _parse_import_fields
+from app.csv_utils import (csv_response, csv_text, stream_csv_response,
+                           _import_rows, _parse_import_fields)
 from app.models import (Case, Comment, Attachment, User, Group, CaseState,
                         CaseType, CaseCategory, OLAEvent, SLAEvent,
                         EmailLog, Notification, AuditLog, CaseStateHistory,
@@ -98,6 +101,38 @@ def _date_filter(query, date_from, date_to):
 def _live(query):
     """F5: exclude soft-deleted cases from a Case query."""
     return query.filter(Case.deleted_at.is_(None))
+
+
+# M24: bounded case lists. Page size is configurable but capped so a crafted
+# query string cannot force the server to materialise an entire table.
+def _per_page(default=25):
+    try:
+        value = int(os.environ.get('CASE_PER_PAGE', default))
+    except (TypeError, ValueError):
+        value = default
+    return max(1, min(100, value))
+
+
+def _page_number():
+    try:
+        return max(1, int(request.args.get('page', 1)))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _case_page(query, per_page=None):
+    """Paginate a case query, preserving filter args in template links."""
+    return query.paginate(page=_page_number(),
+                          per_page=per_page or _per_page(), error_out=False)
+
+
+def _triage_order(query):
+    """Global priority-first ordering so pages sort consistently (F4/M24)."""
+    rank = sql_case(
+        (Case.priority == 'P1', 1), (Case.priority == 'P2', 2),
+        (Case.priority == 'P3', 3), (Case.priority == 'P4', 4),
+        (Case.priority == 'P5', 5), else_=6)
+    return query.order_by(rank.asc(), Case.created_date.desc(), Case.id.desc())
 
 
 def unassigned_case_count(user):
@@ -335,27 +370,27 @@ def dashboard():
 
     if current_user.is_staff:
         group_ids = user_group_ids(current_user)
-        assigned_cases = _base(_live(Case.query).filter(
+        assigned_page = _case_page(_base(_live(Case.query).filter(
             Case.assigned_to_id == current_user.id,
             Case.status != 'resolved'
-        )).all()
-        unassigned_cases = _base(_live(Case.query).filter(
-            Case.assignment_group_id.in_(group_ids),
+        )).order_by(Case.created_date.desc()))
+        unassigned_page = _case_page(_base(_live(Case.query).filter(
+            Case.assignment_group_id.in_(group_ids) if group_ids else db.false(),
             Case.assigned_to_id == None,
             Case.status != 'resolved'
-        )).all() if group_ids else []
-        team_cases = _base(_live(Case.query).filter(
-            Case.assignment_group_id.in_(group_ids),
+        )).order_by(Case.created_date.desc()))
+        team_page = _case_page(_base(_live(Case.query).filter(
+            Case.assignment_group_id.in_(group_ids) if group_ids else db.false(),
             Case.assigned_to_id != None,
             Case.assigned_to_id != current_user.id,
             Case.status != 'resolved'
-        )).all() if group_ids else []
+        )).order_by(Case.created_date.desc()))
         ola_colors = {}
         ola_times = {}
         sla_colors = {}
         sla_pcts = {}
-        all_cases_list = unassigned_cases + team_cases + assigned_cases
-        for case in all_cases_list:
+        for case in (unassigned_page.items + team_page.items +
+                     assigned_page.items):
             color = update_ola(case)
             if color:
                 ola_colors[case.id] = color
@@ -368,17 +403,29 @@ def dashboard():
         # ola_status/sla_status columns stay in sync (mirrors all_cases()).
         db.session.commit()
         return render_template('staff_dashboard.html',
-                               assigned_cases=assigned_cases,
-                               unassigned_cases=unassigned_cases,
-                               team_cases=team_cases,
+                               assigned_cases=assigned_page.items,
+                               unassigned_cases=unassigned_page.items,
+                               team_cases=team_page.items,
+                               assigned_page=assigned_page,
+                               unassigned_page=unassigned_page,
+                               team_page=team_page,
                                ola_colors=ola_colors,
                                ola_times=ola_times,
                                sla_colors=sla_colors,
                                sla_pcts=sla_pcts,
+                               list_params={'q': q, 'field': field,
+                                            'date_from': date_from,
+                                            'date_to': date_to},
                                q=q, field=field, date_from=date_from, date_to=date_to)
     else:
-        user_cases = _base(_live(Case.query).filter_by(user_id=current_user.id)).all()
-        return render_template('user_dashboard.html', cases=user_cases, q=q, field=field, date_from=date_from, date_to=date_to)
+        user_page = _case_page(_base(_live(Case.query).filter_by(
+            user_id=current_user.id)).order_by(Case.created_date.desc()))
+        return render_template('user_dashboard.html', cases=user_page.items,
+                               case_page=user_page,
+                               list_params={'q': q, 'field': field,
+                                            'date_from': date_from,
+                                            'date_to': date_to},
+                               q=q, field=field, date_from=date_from, date_to=date_to)
 
 
 @cases_bp.route('/cases')
@@ -396,16 +443,27 @@ def all_cases():
     if not show_resolved:
         query = query.filter(Case.status != 'resolved')
     query = _date_filter(_search_filter(query, q, field), date_from, date_to)
-    cases = query.order_by(Case.created_date.desc()).all()
     # M6: report drill-down for an SLA bucket (breached/at risk/on track/met).
     sla_bucket = request.args.get('sla_bucket', '')
     if sla_bucket:
         from app.routes.reports import _breached_case_ids, _sla_bucket_name
-        breach_ids = _breached_case_ids({c.id for c in cases})
-        cases = [c for c in cases if _sla_bucket_name(c, breach_ids) == sla_bucket]
-    # F4: triage view surfaces highest priority first; stable sort keeps the
-    # recency ordering within each priority level.
-    cases.sort(key=lambda c: c.priority_sort_key())
+        candidates = query.order_by(Case.created_date.desc()).all()
+        breach_ids = _breached_case_ids({c.id for c in candidates})
+        cases = [c for c in candidates
+                 if _sla_bucket_name(c, breach_ids) == sla_bucket]
+        # F4: highest priority first, recency within a priority level.
+        cases.sort(key=lambda c: c.priority_sort_key())
+        page, per_page = _page_number(), _per_page()
+        total = len(cases)
+        cases = cases[(page - 1) * per_page:page * per_page]
+        pages = max(1, (total + per_page - 1) // per_page)
+        case_page = SimpleNamespace(
+            page=page, pages=pages, total=total, items=cases,
+            has_prev=page > 1, has_next=page < pages,
+            prev_num=page - 1, next_num=page + 1)
+    else:
+        case_page = _case_page(_triage_order(query))
+        cases = case_page.items
     for case in cases:
         update_ola(case)
         update_sla(case)
@@ -416,7 +474,13 @@ def all_cases():
     # M4: only offer transfer targets the actor is allowed to use.
     groups = Group.query.order_by(Group.name).all() if current_user.is_admin else \
         Group.query.filter(Group.id.in_(user_group_ids(current_user))).order_by(Group.name).all()
-    return render_template('admin/cases.html', cases=cases, show_resolved=show_resolved,
+    list_params = {'q': q, 'field': field, 'date_from': date_from,
+                   'date_to': date_to, 'resolved': 1 if show_resolved else 0}
+    if sla_bucket:
+        list_params['sla_bucket'] = sla_bucket
+    return render_template('admin/cases.html', cases=cases,
+                            case_page=case_page, list_params=list_params,
+                            show_resolved=show_resolved,
                             q=q, field=field, date_from=date_from, date_to=date_to,
                             states=states, staff=staff, groups=groups,
                             priorities=Case.PRIORITY_LEVELS,
@@ -516,30 +580,58 @@ def notifications_archive_read():
 
 
 
-def _csv_response(cases, filename):
-    """M5/M9: every case list exports the same, triage-complete columns."""
+CASE_CSV_HEADER = ['ID', 'Title', 'Description', 'Submitted By', 'Submitted For',
+                   'Assigned To', 'Group', 'State', 'Status', 'Type', 'Category',
+                   'Created', 'Resolved', 'Priority', 'SLA Status',
+                   'SLA Remaining (h)', 'SLA Paused (s)', 'OLA Status',
+                   'OLA Remaining (h)']
+
+
+def _case_csv_row(c):
+    """M5/M9: one triage-complete row shared by list and streaming exports."""
     def hours(value):
         return '' if value is None else f'{value:.2f}'
 
-    rows = [['ID', 'Title', 'Description', 'Submitted By', 'Submitted For',
-             'Assigned To', 'Group', 'State', 'Status', 'Type', 'Category',
-             'Created', 'Resolved', 'Priority', 'SLA Status',
-             'SLA Remaining (h)', 'SLA Paused (s)', 'OLA Status',
-             'OLA Remaining (h)']]
-    for c in cases:
-        # Exports may be generated from a POST (bulk export) where the timer
-        # columns have not been refreshed; don't mutate rows just to export.
-        rows.append([c.id, c.title, c.description, c.user.username,
-                     c.submitted_for or '',
-                     c.assigned_to.username if c.assigned_to else '',
-                     c.assignment_group.name if c.assignment_group else '',
-                     c.state.name if c.state else '', c.status, c.case_type,
-                     c.category, c.created_date, c.resolved_date or '',
-                     c.priority or '', c.sla_status or '',
-                     hours(get_sla_remaining_hours(c)),
-                     c.sla_total_paused_seconds or 0,
-                     c.ola_status or '', hours(get_ola_remaining_hours(c))])
-    return csv_response(rows, filename)
+    # Exports may be generated from a POST (bulk export) where the timer
+    # columns have not been refreshed; don't mutate rows just to export.
+    return [c.id, c.title, c.description, c.user.username,
+            c.submitted_for or '',
+            c.assigned_to.username if c.assigned_to else '',
+            c.assignment_group.name if c.assignment_group else '',
+            c.state.name if c.state else '', c.status, c.case_type,
+            c.category, c.created_date, c.resolved_date or '',
+            c.priority or '', c.sla_status or '',
+            hours(get_sla_remaining_hours(c)),
+            c.sla_total_paused_seconds or 0,
+            c.ola_status or '', hours(get_ola_remaining_hours(c))]
+
+
+def _csv_response(cases, filename):
+    """Export an explicitly selected list of cases (e.g. bulk selection)."""
+    return csv_response([CASE_CSV_HEADER] + [_case_csv_row(c) for c in cases],
+                        filename)
+
+
+def _stream_case_csv(query, filename):
+    """M24: export a potentially large case query in bounded batches."""
+    def rows():
+        yield CASE_CSV_HEADER
+        stream_query = query.options(
+            joinedload(Case.user), joinedload(Case.assigned_to),
+            joinedload(Case.assignment_group), joinedload(Case.state))
+        for case in stream_query.yield_per(500):
+            yield _case_csv_row(case)
+
+    return stream_csv_response(rows(), filename)
+
+
+def _export_query(base=None):
+    """M9/M24: shared filters for case-list CSV exports."""
+    query = base if base is not None else _live(Case.query)
+    return _date_filter(_search_filter(query, request.args.get('q', '').strip(),
+                                       request.args.get('field', 'all')),
+                        request.args.get('date_from', ''),
+                        request.args.get('date_to', ''))
 
 
 @cases_bp.route('/export/assigned')
@@ -547,15 +639,10 @@ def _csv_response(cases, filename):
 def export_assigned():
     if not current_user.is_staff:
         return redirect(url_for('cases.dashboard'))
-    q = request.args.get('q', '').strip()
-    field = request.args.get('field', 'all')
-    date_from = request.args.get('date_from', '')
-    date_to = request.args.get('date_to', '')
-    cases = _date_filter(_search_filter(_live(Case.query).filter(
-        Case.assigned_to_id == current_user.id,
-        Case.status != 'resolved'
-    ), q, field), date_from, date_to).order_by(Case.created_date.desc()).all()
-    return _csv_response(cases, 'assigned_cases.csv')
+    query = _export_query(_live(Case.query).filter(
+        Case.assigned_to_id == current_user.id, Case.status != 'resolved'))
+    return _stream_case_csv(query.order_by(Case.created_date.desc()),
+                            'assigned_cases.csv')
 
 
 @cases_bp.route('/export/unassigned')
@@ -563,17 +650,13 @@ def export_assigned():
 def export_unassigned():
     if not current_user.is_staff:
         return redirect(url_for('cases.dashboard'))
-    q = request.args.get('q', '').strip()
-    field = request.args.get('field', 'all')
-    date_from = request.args.get('date_from', '')
-    date_to = request.args.get('date_to', '')
     group_ids = user_group_ids(current_user)
-    cases = _date_filter(_search_filter(_live(Case.query).filter(
-        Case.assignment_group_id.in_(group_ids),
-        Case.assigned_to_id == None,
-        Case.status != 'resolved'
-    ), q, field), date_from, date_to).order_by(Case.created_date.desc()).all() if group_ids else []
-    return _csv_response(cases, 'unassigned_cases.csv')
+    query = _live(Case.query).filter(
+        Case.assignment_group_id.in_(group_ids) if group_ids else db.false(),
+        Case.assigned_to_id == None, Case.status != 'resolved')
+    return _stream_case_csv(
+        _export_query(query).order_by(Case.created_date.desc()),
+        'unassigned_cases.csv')
 
 
 @cases_bp.route('/export/team')
@@ -581,29 +664,22 @@ def export_unassigned():
 def export_team():
     if not current_user.is_staff:
         return redirect(url_for('cases.dashboard'))
-    q = request.args.get('q', '').strip()
-    field = request.args.get('field', 'all')
-    date_from = request.args.get('date_from', '')
-    date_to = request.args.get('date_to', '')
     group_ids = user_group_ids(current_user)
-    cases = _date_filter(_search_filter(_live(Case.query).filter(
-        Case.assignment_group_id.in_(group_ids),
+    query = _live(Case.query).filter(
+        Case.assignment_group_id.in_(group_ids) if group_ids else db.false(),
         Case.assigned_to_id != None,
-        Case.assigned_to_id != current_user.id,
-        Case.status != 'resolved'
-    ), q, field), date_from, date_to).order_by(Case.created_date.desc()).all() if group_ids else []
-    return _csv_response(cases, 'team_cases.csv')
+        Case.assigned_to_id != current_user.id, Case.status != 'resolved')
+    return _stream_case_csv(
+        _export_query(query).order_by(Case.created_date.desc()),
+        'team_cases.csv')
 
 
 @cases_bp.route('/export/user')
 @login_required
 def export_user():
-    q = request.args.get('q', '').strip()
-    field = request.args.get('field', 'all')
-    date_from = request.args.get('date_from', '')
-    date_to = request.args.get('date_to', '')
-    cases = _date_filter(_search_filter(_live(Case.query).filter_by(user_id=current_user.id), q, field), date_from, date_to).order_by(Case.created_date.desc()).all()
-    return _csv_response(cases, 'my_cases.csv')
+    query = _export_query(_live(Case.query).filter_by(user_id=current_user.id))
+    return _stream_case_csv(query.order_by(Case.created_date.desc()),
+                            'my_cases.csv')
 
 
 @cases_bp.route('/export/all')
@@ -611,17 +687,13 @@ def export_user():
 def export_all_cases():
     if not current_user.is_staff:
         return redirect(url_for('cases.dashboard'))
-    q = request.args.get('q', '').strip()
-    field = request.args.get('field', 'all')
-    date_from = request.args.get('date_from', '')
-    date_to = request.args.get('date_to', '')
     show_resolved = request.args.get('resolved', '0') == '1'
     query = _live(Case.query)
     if not show_resolved:
         query = query.filter(Case.status != 'resolved')
-    query = _date_filter(_search_filter(query, q, field), date_from, date_to)
-    cases = query.order_by(Case.created_date.desc()).all()
-    return _csv_response(cases, 'all_cases.csv')
+    return _stream_case_csv(
+        _export_query(query).order_by(Case.created_date.desc()),
+        'all_cases.csv')
 
 
 @cases_bp.route('/submit_case', methods=['GET', 'POST'])

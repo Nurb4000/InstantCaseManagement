@@ -11,7 +11,7 @@ Gunicorn is supported for larger installs; see [Deployment](#deployment).
 |---|---|
 | Accounts | Signups (optionally disabled, email verification required before case submission — M19), manual user creation, staff/admin roles, group memberships, progressive CAPTCHA (answers stored server-side, M20), login throttling, expiring/rate-limited TOTP step with replay protection (M20), TOTP two-factor auth with single-use recovery codes and an audited admin override (H10), self-service password reset by email (H9), forced password change after an admin reset |
 | Offboarding (M13) | Disable a user in one click: login and existing sessions stop working immediately, open cases move to a chosen active colleague (or become unassigned), group memberships/manager links are cleared and the action is audited. Disabled users are filterable and can be reactivated; they never appear as assignees. Deleting a group referenced by cases/routing rules requires an explicit replacement group |
-| Cases | Submit, assign, transfer, take ownership, classify by type/category, track state, private file attachments, public comments and staff-only internal notes, email customer, priority P1–P5 with triage-first ordering; possible duplicates can be linked, reviewed and merged (M2) |
+| Cases | Submit, assign, transfer, take ownership, classify by type/category, track state, private file attachments, public comments and staff-only internal notes, email customer, priority P1–P5 with globally consistent triage-first ordering; case lists are paginated with indexed filters, and CSV exports stream in batches (M24); possible duplicates can be linked, reviewed and merged (M2) |
 | Routing (H6) | Admin-configurable rules match type/category/priority/submitter to a group and optional assignee; precedence + specificity decide, Triage is the fallback, and the chosen rule is audited |
 | State transitions (M10) | Admin-configurable from&nbsp;&rarr;&nbsp;to rules (allowed roles, reason required, allow/forbid); shared guard for single and bulk edits, structured history on the case timeline, plus audit and notification on every change |
 | Dashboards | One canonical case list with shared priority/state/SLA/OLA filters and columns; searchable/sortable/resizable tables |
@@ -92,6 +92,7 @@ start in production with a short or placeholder `SECRET_KEY`.
 | `CHAT_CONTEXT_MESSAGES` | 20 | Maximum prior messages replayed to the backend per turn |
 | `CHAT_HISTORY_RETENTION_DAYS` | 30 | Age at which saved server-side conversations are purged |
 | `KB_PER_PAGE` | 12 | Articles per page in the knowledge-base browse/search views |
+| `CASE_PER_PAGE` | 25 | Cases per page (max 100) on dashboards and the all-cases list; CSV exports are streamed in batches and are never truncated by this limit |
 | `FLASK_ENV` | — | Present in the example file for compatibility; ignored by Flask 3 |
 | `AUTH_TOKEN_TTL_MIN` | 30 | Lifetime in minutes of password-reset / verification links |
 | `PROXY_FIX` | false | Set to `true` only when the app is behind a trusted reverse proxy; enables `ProxyFix` so throttling sees the real client IP |

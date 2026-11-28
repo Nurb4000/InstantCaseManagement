@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_pagination.html" import pagination_links %}
 {% block content %}
 <div class="row">
     <div class="col-md-2">
@@ -42,7 +43,7 @@
                 <div class="card">
                     <div class="card-body">
                         <h5 class="card-title">Assigned to You</h5>
-                        <p class="card-text">{{ assigned_cases|length }} cases</p>
+                        <p class="card-text">{{ assigned_page.total }} cases</p>
                     </div>
                 </div>
             </div>
@@ -50,7 +51,7 @@
                 <div class="card">
                     <div class="card-body">
                         <h5 class="card-title">Unassigned</h5>
-                        <p class="card-text">{{ unassigned_cases|length }} cases in your group</p>
+                        <p class="card-text">{{ unassigned_page.total }} cases in your group</p>
                     </div>
                 </div>
             </div>
@@ -58,13 +59,13 @@
                 <div class="card">
                     <div class="card-body">
                         <h5 class="card-title">Team Cases</h5>
-                        <p class="card-text">{{ team_cases|length }} cases assigned to others</p>
+                        <p class="card-text">{{ team_page.total }} cases assigned to others</p>
                     </div>
                 </div>
             </div>
         </div>
         <h3>Assigned Cases <a href="{{ url_for('cases.export_assigned', q=q, field=field, date_from=date_from, date_to=date_to) }}" class="btn btn-sm btn-outline-secondary" title="Export CSV"><i class="fas fa-download"></i></a></h3>
-        {% if assigned_cases %}
+        {% if assigned_page.items %}
             <div class="table-responsive">
                 <table class="table table-dark table-hover sortable">
                     <thead>
@@ -84,7 +85,7 @@
                         </tr>
                     </thead>
                     <tbody>
-                        {% for case in assigned_cases %}
+                        {% for case in assigned_page.items %}
                         <tr>
                             <td>
                                 {% set color = ola_colors.get(case.id) %}
@@ -121,6 +122,7 @@
                     </tbody>
                 </table>
             </div>
+            {{ pagination_links(assigned_page, 'cases.dashboard', list_params, 'assigned case') }}
         {% else %}
             <div class="text-center py-5">
                 <i class="fas fa-inbox fa-3x mb-3 text-muted"></i>
@@ -129,7 +131,7 @@
             </div>
         {% endif %}
         <h3 class="mt-5" id="unassigned">Unassigned Cases in Your Groups <a href="{{ url_for('cases.export_unassigned', q=q, field=field, date_from=date_from, date_to=date_to) }}" class="btn btn-sm btn-outline-secondary" title="Export CSV"><i class="fas fa-download"></i></a></h3>
-        {% if unassigned_cases %}
+        {% if unassigned_page.items %}
             <div class="table-responsive">
                 <table class="table table-dark table-hover sortable">
                     <thead>
@@ -150,7 +152,7 @@
                         </tr>
                     </thead>
                     <tbody>
-                        {% for case in unassigned_cases %}
+                        {% for case in unassigned_page.items %}
                         <tr>
                             <td>
                                 {% set color = ola_colors.get(case.id) %}
@@ -188,6 +190,7 @@
                     </tbody>
                 </table>
             </div>
+            {{ pagination_links(unassigned_page, 'cases.dashboard', list_params, 'unassigned case') }}
         {% else %}
             <div class="text-center py-5">
                 <i class="fas fa-inbox fa-3x mb-3 text-muted"></i>
@@ -197,7 +200,7 @@
         {% endif %}
 
         <h3 class="mt-5">Team Cases <a href="{{ url_for('cases.export_team', q=q, field=field, date_from=date_from, date_to=date_to) }}" class="btn btn-sm btn-outline-secondary" title="Export CSV"><i class="fas fa-download"></i></a></h3>
-        {% if team_cases %}
+        {% if team_page.items %}
             <div class="table-responsive">
                 <table class="table table-dark table-hover sortable">
                     <thead>
@@ -219,7 +222,7 @@
                         </tr>
                     </thead>
                     <tbody>
-                        {% for case in team_cases %}
+                        {% for case in team_page.items %}
                         <tr>
                             <td>
                                 {% set color = ola_colors.get(case.id) %}
@@ -258,6 +261,7 @@
                     </tbody>
                 </table>
             </div>
+            {{ pagination_links(team_page, 'cases.dashboard', list_params, 'team case') }}
         {% else %}
             <div class="text-center py-5">
                 <i class="fas fa-users fa-3x mb-3 text-muted"></i>
