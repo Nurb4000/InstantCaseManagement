@@ -23,7 +23,7 @@ Gunicorn is supported for larger installs; see [Deployment](#deployment).
 | CSV import/export (M5) | One 19-column export shape for every case list; downloadable template; preview reports all skipped rows and can export the full error report; imports preserve status, priority, dates, SLA/OLA status/pause counters and restore exported clocks; batch commits atomically |
 | Soft delete & retention (F5/M8) | Deleted-cases view with restore, eligible-case preview and typed-confirmation purge; automatic retention policy configured in Organization Settings (0 disables); purge detaches notifications/email logs and logs a summary |
 | Duplicate detection (F6/M2) | Warns on near-identical submissions with links; override with a reason, review overrides, merge duplicates (moving comments/attachments/events), and skip or flag duplicate CSV rows before import |
-| Knowledge base & chat (F11/M14/M15) | Admin-authored articles, promotion of resolved cases to drafts, llama.cpp chat grounded in published articles (and resolved cases for staff), configurable model/prompts, an admin-only backend health probe, and per-user server-side conversations with retention and deletion |
+| Knowledge base & chat (F11/M14/M15/M16/L1) | Admin-authored articles, promotion of resolved cases to drafts, llama.cpp chat grounded in published articles (and resolved cases for staff), configurable model/prompts, an admin-only backend health probe, per-user server-side conversations with retention and deletion, cached BM25 retrieval with configurable caps/caching, an admin retrieval-diagnostics panel, and clickable source links on grounded answers |
 | Email & notifications (M3/M18/L6) | In-app notifications with preferences, SMTP notifications with explicit delivery status, admin test email, filterable outbox with resend, editable/previewable email templates and optional at-rest encryption enforcement |
 | Email | Outgoing mail via SMTP: assignment notices, comments, SLA events, resolution summaries, "email customer" from a case |
 
@@ -92,6 +92,9 @@ start in production with a short or placeholder `SECRET_KEY`.
 | `CHAT_CONTEXT_MESSAGES` | 20 | Maximum prior messages replayed to the backend per turn |
 | `CHAT_HISTORY_RETENTION_DAYS` | 30 | Age at which saved server-side conversations are purged |
 | `KB_PER_PAGE` | 12 | Articles per page in the knowledge-base browse/search views |
+| `RAG_MAX_ARTICLE_DOCS` / `RAG_MAX_CASE_DOCS` | 200 / 500 | Upper bounds on articles/resolved cases indexed for chat grounding; cap hits are logged and shown in `/admin/retrieval` |
+| `RAG_MAX_CONTEXT_CHARS` / `RAG_MAX_DOC_CHARS` | 6000 / 1500 | Maximum prompt grounding text per conversation turn and per source excerpt |
+| `RAG_CACHE_TTL_S` | 300 | Lifecycle of the in-process retrieval index; edits to articles/cases invalidate it earlier |
 | `CASE_PER_PAGE` | 25 | Cases per page (max 100) on dashboards and the all-cases list; CSV exports are streamed in batches and are never truncated by this limit |
 | `FLASK_ENV` | — | Present in the example file for compatibility; ignored by Flask 3 |
 | `AUTH_TOKEN_TTL_MIN` | 30 | Lifetime in minutes of password-reset / verification links |

@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block content %}
+<h2><i class="fas fa-magnifying-glass"></i> Retrieval Diagnostics</h2>
+<p class="text-muted">Test the same BM25 retrieval used to ground chat answers. Caps are configurable with <code>RAG_MAX_ARTICLE_DOCS</code>, <code>RAG_MAX_CASE_DOCS</code>, <code>RAG_MAX_CONTEXT_CHARS</code>, <code>RAG_MAX_DOC_CHARS</code> and <code>RAG_CACHE_TTL_S</code>.</p>
+<form method="GET" class="row g-2 mb-4">
+    <div class="col-md-8"><input class="form-control" name="q" value="{{ q }}" placeholder="Search terms..." required></div>
+    <div class="col-md-2"><button class="btn btn-primary">Test retrieval</button></div>
+</form>
+{% if q %}
+{% set d = bundle.diagnostics %}
+<div class="card mb-4">
+    <div class="card-header">Corpus &amp; caps</div>
+    <div class="card-body">
+        <div class="row">
+            <div class="col-md-3">Articles: <strong>{{ d.articles_indexed }}</strong> of {{ d.article_candidates }}{% if d.article_cap_hit %} <span class="badge bg-warning">cap hit</span>{% endif %}</div>
+            <div class="col-md-3">Cases: <strong>{{ d.cases_indexed }}</strong> of {{ d.case_candidates }}{% if d.case_cap_hit %} <span class="badge bg-warning">cap hit</span>{% endif %}</div>
+            <div class="col-md-3">Prompt chars: <strong>{{ d.context_chars or 0 }}</strong>{% if d.context_cap_hit %} <span class="badge bg-warning">cap hit</span>{% endif %}</div>
+            <div class="col-md-3">Tokens: <code>{{ d.terms|join(', ') }}</code></div>
+        </div>
+    </div>
+</div>
+<h4>Scored sources</h4>
+<table class="table table-dark table-striped">
+    <thead><tr><th>Kind</th><th>ID</th><th>Title</th><th>Score</th></tr></thead>
+    <tbody>
+    {% for item in d.results %}
+        <tr>
+            <td>{{ item.kind }}</td>
+            <td><a href="{{ item.url }}">#{{ item.id }}</a></td>
+            <td>{{ item.title }}</td>
+            <td>{{ '%.3f'|format(item.score) }}</td>
+        </tr>
+    {% else %}
+        <tr><td colspan="4" class="text-center text-muted">No matching sources.</td></tr>
+    {% endfor %}
+    </tbody>
+</table>
+{% if bundle.context %}
+<h4>Context sent to the model</h4>
+<pre class="bg-dark p-3" style="white-space: pre-wrap;">{{ bundle.context }}</pre>
+{% endif %}
+{% endif %}
+{% endblock %}

@@ -1125,6 +1125,25 @@ def org_settings():
     return render_template('admin/settings.html', form=form)
 
 
+# ---- Retrieval diagnostics (M16) ----
+
+@admin_bp.route('/retrieval')
+@login_required
+@admin_required
+def retrieval_diagnostics():
+    """Admin-only probe showing RAG corpus size, caps, scores and sources."""
+    from app import knowledge
+    q = request.args.get('q', '').strip()
+    bundle = knowledge.retrieve(
+        q, user=current_user, include_cases=True, limit=10) if q else {
+            'context': '', 'sources': [], 'results': [],
+            'diagnostics': {'query': '', 'terms': [], 'article_candidates': 0,
+                            'articles_indexed': 0, 'case_candidates': 0,
+                            'cases_indexed': 0, 'results': []},
+        }
+    return render_template('admin/retrieval.html', q=q, bundle=bundle)
+
+
 # ---- Email delivery tools (M18/L6) ----
 
 @admin_bp.route('/email/test', methods=['GET', 'POST'])

@@ -218,10 +218,12 @@ def _proxy_chat(llama_url, system_prompt, config, *, include_cases=False):
 
     # F11: ground the model in published KB articles (and, for staff, resolved
     # cases in their groups) relevant to the latest user message.
-    retrieved = knowledge.build_context(
+    bundle = knowledge.retrieve(
         _last_user_message(messages), user=current_user,
         include_cases=include_cases,
     )
+    retrieved = bundle['context']
+    sources = bundle['sources']
     if retrieved:
         system_prompt = f'{system_prompt}\n\n{retrieved}'
 
@@ -255,6 +257,7 @@ def _proxy_chat(llama_url, system_prompt, config, *, include_cases=False):
 
     def generate():
         answer = []
+        backend_ok = False
         _persist('user', _last_user_message(messages))
         try:
             resp = requests.post(
@@ -270,6 +273,7 @@ def _proxy_chat(llama_url, system_prompt, config, *, include_cases=False):
                 yield ('data: {"error": "AI backend returned HTTP '
                        f'{resp.status_code}"}}\n\n')
                 return
+            backend_ok = True
             for line in resp.iter_lines(decode_unicode=True):
                 if not line:
                     continue
@@ -283,6 +287,9 @@ def _proxy_chat(llama_url, system_prompt, config, *, include_cases=False):
                     except (ValueError, TypeError, IndexError, AttributeError):
                         pass
                 yield line + '\n'
+            # L1: final metadata event lets the UI render verifiable sources.
+            if backend_ok and sources:
+                yield ('data: ' + json.dumps({'sources': sources}) + '\n\n')
         except requests.exceptions.ConnectionError:
             yield 'data: {"error": "Unable to connect to the AI backend"}\n\n'
         except requests.exceptions.Timeout:

@@ -128,6 +128,23 @@
         scrollToBottom();
     }
 
+    function appendSources(container, sources) {
+        if (!Array.isArray(sources) || !sources.length || !container.parentElement) return;
+        const box = document.createElement('div');
+        box.className = 'small text-muted mt-1 sources';
+        box.appendChild(document.createTextNode('Sources: '));
+        sources.forEach((source, index) => {
+            if (index) box.appendChild(document.createTextNode(', '));
+            const link = document.createElement('a');
+            link.href = source.url;
+            link.className = 'text-info';
+            link.textContent = `${source.kind === 'article' ? 'Article' : 'Case'} #${source.id}`;
+            link.title = source.title || '';
+            box.appendChild(link);
+        });
+        container.parentElement.appendChild(box);
+    }
+
     function appendStreamingMessage() {
         welcomeMsg.style.display = 'none';
         const msgDiv = document.createElement('div');
@@ -253,6 +270,10 @@
                             if (data.error) {
                                 contentEl.innerHTML = `<span class="text-danger">Error: ${data.error}</span>`;
                                 return;
+                            }
+                            if (Array.isArray(data.sources)) {
+                                appendSources(contentEl, data.sources);
+                                continue;
                             }
                             const delta = data.choices?.[0]?.delta?.content || '';
                             fullResponse += delta;
