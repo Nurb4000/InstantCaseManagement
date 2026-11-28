@@ -59,5 +59,5 @@ def test_export_assigned_csv_with_null_group_and_state(app, staff_client):
     assert r.status_code == 200
     rows = list(csv.reader(io.StringIO(r.get_data(as_text=True))))
     assert len(rows) == 2
-    # Group (col 6) and State (col 7) render empty for the null-group/state case.
-    assert rows[1][6] == '' and rows[1][7] == ''
+    # Group (col 7) and State (col 8) render empty for the null-group/state case.
+    assert rows[1][7] == '' and rows[1][8] == ''

@@ -581,7 +581,7 @@ def notifications_archive_read():
 
 
 CASE_CSV_HEADER = ['ID', 'Title', 'Description', 'Submitted By', 'Submitted For',
-                   'Assigned To', 'Group', 'State', 'Status', 'Type', 'Category',
+                   'Submitted For Email', 'Assigned To', 'Group', 'State', 'Status', 'Type', 'Category',
                    'Created', 'Resolved', 'Priority', 'SLA Status',
                    'SLA Remaining (h)', 'SLA Paused (s)', 'OLA Status',
                    'OLA Remaining (h)']
@@ -595,7 +595,7 @@ def _case_csv_row(c):
     # Exports may be generated from a POST (bulk export) where the timer
     # columns have not been refreshed; don't mutate rows just to export.
     return [c.id, c.title, c.description, c.user.username,
-            c.submitted_for or '',
+            c.submitted_for or '', c.submitted_for_email or '',
             c.assigned_to.username if c.assigned_to else '',
             c.assignment_group.name if c.assignment_group else '',
             c.state.name if c.state else '', c.status, c.case_type,
@@ -746,6 +746,7 @@ def submit_case():
             user_id=current_user.id,
             state_id=form.state_id.data if current_user.is_staff and form.state_id.data else (new_state.id if new_state else None),
             submitted_for=form.submitted_for.data,
+            submitted_for_email=(form.submitted_for_email.data or '').strip() or None,
             # F4: default to Medium (P3) when not chosen or invalid.
             priority=form.priority.data if form.priority.data in Case.PRIORITY_LEVELS else Case.PRIORITY_DEFAULT,
             duplicate_of_id=duplicates[0].id if duplicates else None,
@@ -801,6 +802,7 @@ def edit_case(case_id):
         case.case_type = form.case_type.data
         case.category = form.category.data
         case.submitted_for = form.submitted_for.data
+        case.submitted_for_email = (form.submitted_for_email.data or '').strip() or None
         # F4: update priority only when a valid level is chosen; otherwise leave
         # the existing value untouched.
         if form.priority.data in Case.PRIORITY_LEVELS:
@@ -1263,12 +1265,11 @@ def email_customer(case_id):
             return redirect(url_for('cases.view_case', case_id=case_id))
         subject, body = render_named_template(
             template.name, template.subject, template.body,
-            case_id=case.id, title=case.title, recipient=case.submitted_for
-            or case.user.email)
+            case_id=case.id, title=case.title, recipient=case.customer_email)
     if not subject or not body:
         flash('Subject and body are required')
         return redirect(url_for('cases.view_case', case_id=case_id))
-    to = case.submitted_for or case.user.email
+    to = case.customer_email
     if not to:
         flash('No recipient email available')
         return redirect(url_for('cases.view_case', case_id=case_id))
@@ -1751,6 +1752,7 @@ def _execute_import_plan(plan, actor):
                 user_id=submitter.id,
                 assigned_to_id=assignee.id if assignee else None,
                 submitted_for=(row.get('Submitted For') or '').strip() or None,
+                submitted_for_email=fields.get('submitted_for_email'),
                 case_type=case_type,
                 category=category,
                 state_id=state.id if state else None,
@@ -1906,13 +1908,9 @@ def import_template():
         flash('Access denied')
         return redirect(url_for('cases.dashboard'))
     rows = [
-        ['ID', 'Title', 'Description', 'Submitted By', 'Submitted For',
-         'Assigned To', 'Group', 'State', 'Status', 'Type', 'Category',
-         'Created', 'Resolved', 'Priority', 'SLA Status',
-         'SLA Remaining (h)', 'SLA Paused (s)', 'OLA Status',
-         'OLA Remaining (h)'],
+        CASE_CSV_HEADER,
         ['', 'Example case', 'What happened and what is needed', 'alice',
-         'customer@example.com', 'bob', 'Support', 'New', 'open',
+         'customer', 'customer@example.com', 'bob', 'Support', 'New', 'open',
          'Technical', 'Software', '2026-01-15 09:30:00', '', 'P3', '',
          '', '0', '', ''],
     ]

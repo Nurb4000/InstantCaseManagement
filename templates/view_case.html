@@ -289,7 +289,7 @@
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <div class="mb-3">
                 <label class="form-label">To</label>
-                <input type="text" class="form-control" value="{{ case.submitted_for or case.user.email or 'No recipient' }}" readonly>
+                <input type="text" class="form-control" value="{{ case.customer_email or 'No recipient' }}" readonly>
             </div>
             {% if email_templates %}
             <div class="mb-3">

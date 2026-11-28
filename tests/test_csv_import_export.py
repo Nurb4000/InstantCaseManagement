@@ -6,7 +6,7 @@ from datetime import datetime
 
 
 HEADER = ['ID', 'Title', 'Description', 'Submitted By', 'Submitted For',
-          'Assigned To', 'Group', 'State', 'Status', 'Type', 'Category',
+          'Submitted For Email', 'Assigned To', 'Group', 'State', 'Status', 'Type', 'Category',
           'Created', 'Resolved', 'Priority', 'SLA Status',
           'SLA Remaining (h)', 'SLA Paused (s)', 'OLA Status',
           'OLA Remaining (h)']

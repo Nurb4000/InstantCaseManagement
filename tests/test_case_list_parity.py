@@ -38,14 +38,14 @@ def test_csv_has_triage_columns_and_values(staff_client, app):
     assert r.status_code == 200
     rows = list(csv.reader(io.StringIO(r.get_data(as_text=True))))
     header = rows[0]
-    assert header[13:] == ['Priority', 'SLA Status', 'SLA Remaining (h)',
+    assert header[14:] == ['Priority', 'SLA Status', 'SLA Remaining (h)',
                            'SLA Paused (s)', 'OLA Status',
                            'OLA Remaining (h)']
     row = next(row for row in rows[1:] if row[0] == str(cid))
-    assert row[13] == 'P1'
-    assert row[14] == 'green'
-    assert row[16] == '120'
-    assert row[17] == 'yellow'
+    assert row[14] == 'P1'
+    assert row[15] == 'green'
+    assert row[17] == '120'
+    assert row[18] == 'yellow'
 
 
 def test_priority_and_state_filters_match_list_and_export(staff_client, app):

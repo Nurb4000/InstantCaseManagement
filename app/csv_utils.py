@@ -9,6 +9,7 @@ import csv
 from datetime import datetime
 from io import StringIO
 
+from email_validator import EmailNotValidError, validate_email
 from flask import Response, current_app
 
 FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r')
@@ -129,6 +130,15 @@ def _parse_import_fields(row):
         fields['sla_total_paused_seconds'] = _parse_csv_int(row.get('SLA Paused (s)'))
     except ValueError as exc:
         problems.append(str(exc))
+
+    customer_email = (row.get('Submitted For Email') or '').strip()
+    if customer_email:
+        try:
+            customer_email = validate_email(
+                customer_email, check_deliverability=False).normalized
+        except EmailNotValidError as exc:
+            problems.append(f'Submitted For Email: {exc}')
+    fields['submitted_for_email'] = customer_email or None
 
     fields['sla_status'] = (row.get('SLA Status') or '').strip() or None
     fields['ola_status'] = (row.get('OLA Status') or '').strip() or None

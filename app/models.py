@@ -352,6 +352,9 @@ class Case(db.Model):
     assigned_to_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
     user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
     submitted_for = db.Column(db.String(200), nullable=True)
+    # L4: optional, validated recipient for on-behalf submissions. The free-text
+    # ``submitted_for`` remains a display name; notifications use this address.
+    submitted_for_email = db.Column(db.String(320), nullable=True)
     ola_started_at = db.Column(db.DateTime, nullable=True)
     ola_group_id = db.Column(db.Integer, db.ForeignKey('group.id'), nullable=True)
     sla_started_at = db.Column(db.DateTime, nullable=True)
@@ -388,6 +391,18 @@ class Case(db.Model):
         db.Index('ix_case_deleted_created', 'deleted_at', 'created_date'),
         db.Index('ix_case_priority_created', 'priority', 'created_date'),
     )
+
+    @property
+    def customer_email(self):
+        """L4: best customer recipient, with legacy free-text fallback."""
+        if self.submitted_for_email:
+            return self.submitted_for_email
+        # Cases imported before this field existed often put an address in the
+        # free-text name column; keep those notifications working.
+        if (self.submitted_for and '@' in self.submitted_for
+                and '.' in self.submitted_for.split('@')[-1]):
+            return self.submitted_for
+        return self.user.email if self.user else None
 
     # F4: triage priority levels, ordered highest -> lowest for sorting/labels.
     PRIORITY_LEVELS = ['P1', 'P2', 'P3', 'P4', 'P5']

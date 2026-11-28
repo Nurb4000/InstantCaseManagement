@@ -44,6 +44,11 @@
                             {% for error in form.submitted_for.errors %}
                                 <div class="invalid-feedback d-block">{{ error }}</div>
                             {% endfor %}
+                            {{ form.submitted_for_email.label(class="form-label mt-2") }}
+                            {{ form.submitted_for_email(class="form-control", placeholder="customer@example.com (optional)") }}
+                            {% for error in form.submitted_for_email.errors %}
+                                <div class="invalid-feedback d-block">{{ error }}</div>
+                            {% endfor %}
                         </div>
                         <div class="col-md-4 mb-3">
                             {{ form.priority.label(class="form-label") }}
