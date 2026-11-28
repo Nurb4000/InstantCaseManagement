@@ -885,10 +885,15 @@ def org_settings():
         org.audit_retention_days = (form.audit_retention_days.data
                                     if form.audit_retention_days.data is not None
                                     else 365)
+        # M8: deleted-case retention (0 disables the automatic purge).
+        org.case_retention_days = (form.case_retention_days.data
+                                   if form.case_retention_days.data is not None
+                                   else 365)
         db.session.commit()
         log_audit('org_settings_update', target_type='OrgSetting', target_id=org.id,
                   details=(f'smtp_server="{org.smtp_server}" tls={org.smtp_use_tls} '
-                           f'audit_retention_days={org.audit_retention_days}'))
+                           f'audit_retention_days={org.audit_retention_days} '
+                           f'case_retention_days={org.case_retention_days}'))
         flash('Organization settings updated')
         return redirect(url_for('admin.org_settings'))
     return render_template('admin/settings.html', form=form)

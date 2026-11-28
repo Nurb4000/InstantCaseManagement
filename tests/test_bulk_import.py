@@ -147,6 +147,124 @@ def test_purge_route_requires_admin(app, plain_client):
 
 
 # ---------------------------------------------------------------------------
+# M8 — configurable retention with preview, confirmation and cleanup
+# ---------------------------------------------------------------------------
+
+def test_retention_policy_is_read_from_org_settings(app):
+    from app import db as sql_db
+    from app.models import Case, OrgSetting
+    from app.routes.cases import _retention_days, expired_cases, purge_expired_cases
+
+    triage = _get_group_id(app, 'Triage')
+    uid = _create_user(app, 'policyuser', is_staff=True, groups=['Triage'])
+    old = _make_case(app, title='Policy old', user_id=uid, group_id=triage,
+                     deleted_days_ago=10)
+    recent = _make_case(app, title='Policy recent', user_id=uid, group_id=triage,
+                        deleted_days_ago=2)
+
+    with app.app_context():
+        OrgSetting.get().case_retention_days = 5
+        sql_db.session.commit()
+        assert _retention_days() == 5
+        assert [c.id for c in expired_cases()] == [old]
+
+        assert purge_expired_cases(actor_name='test') == 1
+        assert Case.query.get(old) is None
+        assert Case.query.get(recent) is not None
+
+
+def test_purge_detaches_history_and_removes_case_scoped_rows(app):
+    from app import db as sql_db
+    from app.models import (Case, EmailLog, Notification, CaseStateHistory,
+                            KnowledgeArticle)
+    from app.routes.cases import purge_expired_cases
+
+    triage = _get_group_id(app, 'Triage')
+    uid = _create_user(app, 'detachuser', is_staff=True, groups=['Triage'])
+    old = _make_case(app, title='Detach me', user_id=uid, group_id=triage,
+                     deleted_days_ago=400)
+    linked = _make_case(app, title='Linked case', user_id=uid, group_id=triage)
+
+    with app.app_context():
+        sql_db.session.add_all([
+            Notification(recipient_id=uid, case_id=old, event_type='assigned',
+                         title='Old notification'),
+            EmailLog(case_id=old, recipient='user@example.com',
+                     subject='Old email', body='body'),
+            CaseStateHistory(case_id=old, to_state_name='Closed',
+                             actor_name='test'),
+            KnowledgeArticle(title='From old case', body='text',
+                             source_case_id=old, is_published=True),
+        ])
+        sql_db.session.commit()
+        Case.query.get(linked).duplicate_of_id = old
+        sql_db.session.commit()
+
+        assert purge_expired_cases(retention_days=30, actor_name='test') == 1
+
+        assert Case.query.get(old) is None
+        assert Notification.query.filter_by(title='Old notification').one().case_id is None
+        assert EmailLog.query.filter_by(subject='Old email').one().case_id is None
+        assert CaseStateHistory.query.filter_by(case_id=old).count() == 0
+        assert Case.query.get(linked).duplicate_of_id is None
+        assert KnowledgeArticle.query.filter_by(title='From old case').one().source_case_id is None
+
+
+def test_deleted_cases_page_previews_and_requires_typed_confirmation(staff_client, app):
+    from app import db as sql_db
+    from app.models import AuditLog, Case, OrgSetting
+
+    triage = _get_group_id(app, 'Triage')
+    uid = _create_user(app, 'previewuser', is_staff=True, groups=['Triage'])
+    old = _make_case(app, title='Preview old', user_id=uid, group_id=triage,
+                     deleted_days_ago=400)
+
+    with app.app_context():
+        OrgSetting.get().case_retention_days = 30
+        sql_db.session.commit()
+
+    page = staff_client.get('/admin/cases/deleted')
+    body = page.get_data(as_text=True)
+    assert page.status_code == 200
+    assert '30 day(s)' in body
+    assert 'case(s) eligible for purge' in body
+    assert 'Preview old' in body
+    assert 'Type <strong>PURGE</strong>' in body
+
+    denied = staff_client.post('/admin/cases/purge',
+                               data={'confirmation': 'delete'},
+                               follow_redirects=True)
+    assert 'Type PURGE to confirm' in denied.get_data(as_text=True)
+    with app.app_context():
+        assert Case.query.get(old) is not None
+
+    done = staff_client.post('/admin/cases/purge', data={'confirmation': ' purge '},
+                             follow_redirects=True)
+    assert 'Purged 1 expired deleted case(s)' in done.get_data(as_text=True)
+    with app.app_context():
+        assert Case.query.get(old) is None
+        summary = AuditLog.query.filter_by(action='case_purge_summary').one()
+        assert 'count=1' in summary.details
+        assert 'retention_days=30' in summary.details
+        assert 'cutoff=' in summary.details
+        assert summary.actor_name == 'staffadmin'
+
+
+def test_case_retention_setting_is_editable_in_ui(staff_client, app):
+    r = staff_client.post('/admin/settings', data={
+        'case_retention_days': '10', 'audit_retention_days': '20',
+    }, follow_redirects=True)
+    assert r.status_code == 200
+    with app.app_context():
+        from app.models import OrgSetting
+        assert OrgSetting.get().case_retention_days == 10
+
+    page = staff_client.get('/admin/settings').get_data(as_text=True)
+    assert 'value="10"' in page
+    assert '/admin/cases/deleted' in page
+
+
+# ---------------------------------------------------------------------------
 # F9 — bulk actions authorization
 # ---------------------------------------------------------------------------
 

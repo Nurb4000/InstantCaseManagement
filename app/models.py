@@ -437,6 +437,9 @@ class OrgSetting(db.Model):
     # M7: days to keep audit rows before an export-before-purge. 0 disables it.
     audit_retention_days = db.Column(db.Integer, nullable=False, default=365,
                                      server_default='365')
+    # M8: soft-deleted cases are hard-purged after this many days; 0 disables.
+    case_retention_days = db.Column(db.Integer, nullable=False, default=365,
+                                    server_default='365')
 
     @classmethod
     def get(cls):

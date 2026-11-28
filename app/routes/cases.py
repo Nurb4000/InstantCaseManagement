@@ -15,7 +15,8 @@ from app import db
 from app.csv_utils import csv_response
 from app.models import (Case, Comment, Attachment, User, Group, CaseState,
                         CaseType, CaseCategory, OLAEvent, SLAEvent,
-                        EmailLog, Notification, AuditLog)
+                        EmailLog, Notification, AuditLog, CaseStateHistory,
+                        OrgSetting, KnowledgeArticle)
 from app.forms import CaseForm, CommentForm, AssignForm, EditCaseForm
 from app.ola import start_ola, stop_ola, restart_ola, update_ola, get_ola_elapsed, get_ola_remaining_hours
 from app.sla import start_sla, stop_sla, pause_sla, resume_sla, recalculate_sla, update_sla, get_sla_color, get_sla_pct, get_sla_remaining_hours
@@ -228,18 +229,35 @@ def _load_case(case_id):
 
 
 def _retention_days():
+    """M8: effective deleted-case retention from organization settings.
+
+    The environment variable is only used to seed the setting during migration;
+    the stored policy is authoritative so the UI and scheduler always agree.
+    0 (or negative) means retention is disabled and deleted cases are kept.
+    """
     try:
-        days = int(os.environ.get('CASE_RETENTION_DAYS', '365'))
-    except (TypeError, ValueError):
+        days = int(OrgSetting.get().case_retention_days)
+    except (AttributeError, TypeError, ValueError):
         days = 365
-    # 0 (or negative) means retention is disabled and deleted cases are kept.
     return days if days > 0 else 0
 
 
+def expired_cases(retention_days=None):
+    """M8: soft-deleted cases eligible for a hard purge (used by preview/purge)."""
+    days = _retention_days() if retention_days is None else retention_days
+    if days <= 0:
+        return []
+    cutoff = datetime.utcnow() - timedelta(days=days)
+    return (Case.query.filter(Case.deleted_at.isnot(None), Case.deleted_at < cutoff)
+            .order_by(Case.deleted_at.asc()).all())
+
+
 def purge_expired_cases(retention_days=None, actor_name=None):
-    """F5: hard-delete soft-deleted cases whose deletion predates retention.
+    """F5/M8: hard-delete soft-deleted cases whose deletion predates retention.
 
     Returns the number of cases purged. A retention of 0 disables purging.
+    Notifications and email logs keep their history but lose the case link;
+    case-scoped state history is removed with the case.
     """
     from app.audit import log_audit, system_actor
 
@@ -248,11 +266,25 @@ def purge_expired_cases(retention_days=None, actor_name=None):
     if retention_days <= 0:
         return 0
 
+    expired = expired_cases(retention_days)
+    if not expired:
+        return 0
+
+    ids = [case.id for case in expired]
     cutoff = datetime.utcnow() - timedelta(days=retention_days)
-    expired = Case.query.filter(
-        Case.deleted_at.isnot(None),
-        Case.deleted_at < cutoff,
-    ).all()
+
+    # M8: detach records whose history should outlive the case and drop those
+    # that are meaningless without it. Done before the delete in one unit.
+    Notification.query.filter(Notification.case_id.in_(ids)).update(
+        {Notification.case_id: None}, synchronize_session=False)
+    EmailLog.query.filter(EmailLog.case_id.in_(ids)).update(
+        {EmailLog.case_id: None}, synchronize_session=False)
+    Case.query.filter(Case.duplicate_of_id.in_(ids)).update(
+        {Case.duplicate_of_id: None}, synchronize_session=False)
+    KnowledgeArticle.query.filter(KnowledgeArticle.source_case_id.in_(ids)).update(
+        {KnowledgeArticle.source_case_id: None}, synchronize_session=False)
+    CaseStateHistory.query.filter(CaseStateHistory.case_id.in_(ids)).delete(
+        synchronize_session=False)
 
     # M7: commit the deletions as one unit, then write audit rows. log_audit()
     # commits the shared session, so interleaving it with deletes would let an
@@ -269,6 +301,10 @@ def purge_expired_cases(retention_days=None, actor_name=None):
         log_audit('case_purge', target_type='Case', target_id=case_id,
                   details=f'name="{title}" soft-deleted {deleted}',
                   user=actor)
+    log_audit('case_purge_summary', target_type='Case',
+              details=(f'count={len(purged)} retention_days={retention_days} '
+                       f'cutoff={cutoff.strftime("%Y-%m-%d %H:%M:%S")}'),
+              user=actor)
     return len(purged)
 
 
@@ -1482,18 +1518,25 @@ def list_deleted_cases():
         return redirect(url_for('cases.dashboard'))
     cases = Case.query.filter(Case.deleted_at.isnot(None)) \
         .order_by(Case.deleted_at.desc()).all()
-    return render_template('admin/cases_deleted.html', cases=cases)
+    days = _retention_days()
+    eligible = expired_cases(days)
+    cutoff = datetime.utcnow() - timedelta(days=days) if days else None
+    return render_template('admin/cases_deleted.html', cases=cases,
+                           retention_days=days, cutoff=cutoff,
+                           eligible=eligible)
 
 
 @cases_bp.route('/admin/cases/purge', methods=['POST'])
 @login_required
 def purge_cases_route():
-    """F5: hard-delete soft-deleted cases past the retention window."""
+    """F5/M8: hard-delete expired cases after an explicit typed confirmation."""
     if not current_user.is_admin:
         flash('Access denied')
         return redirect(url_for('cases.dashboard'))
-    retention = request.args.get('retention_days', type=int)
-    kept = purge_expired_cases(retention_days=retention, actor_name=current_user.username)
+    if (request.form.get('confirmation') or '').strip().upper() != 'PURGE':
+        flash('Type PURGE to confirm the permanent deletion', 'error')
+        return redirect(url_for('cases.list_deleted_cases'))
+    kept = purge_expired_cases(actor_name=current_user.username)
     flash(f'Purged {kept} expired deleted case(s)')
     return redirect(url_for('cases.list_deleted_cases'))
 

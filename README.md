@@ -19,7 +19,7 @@ Gunicorn is supported for larger installs; see [Deployment](#deployment).
 | Audit trail (F2/M7) | Administrative and case actions recorded with actor/target/details; filter by action, target, actor and UTC date range, paginated view, CSV export uses the same filters. Configurable retention exports old rows to CSV before purging; admin login history view/export with shared filters |
 | Notifications (F7) | In-app notification centre with unread nav badge, 11 workflow event types, unread/read/archived filters and case links; per-user channel and event preferences under the account menu |
 | Bulk operations (F9) | Bulk state change, assign, priority, transfer, unassign, reopen, resolve, export-selected and delete; CSV import with dry-run preview before commit |
-| Soft delete & retention (F5) | Deleted-cases view with restore/purge; configurable automatic retention purge |
+| Soft delete & retention (F5/M8) | Deleted-cases view with restore, eligible-case preview and typed-confirmation purge; automatic retention policy configured in Organization Settings (0 disables); purge detaches notifications/email logs and logs a summary |
 | Duplicate detection (F6/M2) | Warns on near-identical submissions with links; override with a reason, review overrides, merge duplicates (moving comments/attachments/events), and skip or flag duplicate CSV rows before import |
 | Knowledge base & chat (F11) | Admin-authored articles, promotion of resolved cases to drafts, llama.cpp chat grounded in published articles (and resolved cases for staff) |
 | Email | Outgoing mail via SMTP: assignment notices, comments, SLA events, resolution summaries, "email customer" from a case |
@@ -71,7 +71,7 @@ start in production with a short or placeholder `SECRET_KEY`.
 | `MARKETING_ENABLED` | true | Enables the marketing/footer toggle |
 | `FLASK_DEBUG` | false | Flask debug mode |
 | `FLASK_RUN_HOST` / `FLASK_RUN_PORT` | `0.0.0.0` / `5000` | `flask run` bind address |
-| `CASE_RETENTION_DAYS` | 365 | Auto-purge soft-deleted cases after N days; `0` disables |
+| `CASE_RETENTION_DAYS` | 365 | Seeds the Organization Settings deleted-case retention on migration; afterwards edit the setting in the UI (`0` disables) |
 | `STUCK_SLA_PAUSE_HOURS` | — | Recover SLA timers left paused for too long |
 | `SMTP_ENCRYPTION_KEY` | *(unset)* | Fernet key for encrypting stored SMTP passwords; without it passwords are stored in plaintext |
 | `LOGIN_FAIL_WINDOW_MIN` / `LOGIN_FAIL_MAX_ROWS` / `LOGIN_FAIL_HARD_CAP` | — | Failed-login tracking window and caps |

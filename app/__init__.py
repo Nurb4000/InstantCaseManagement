@@ -341,8 +341,10 @@ def create_app(testing=False):
             id='ola_sla_updater',
             replace_existing=True,
         )
-        # F5: daily retention purge (03:00 UTC). Soft-deleted cases older than
-        # CASE_RETENTION_DAYS are hard-removed. Disabled when <= 0.
+        # F5/M8: daily retention purge (03:00 UTC). Soft-deleted cases older
+        # than the OrgSetting policy are hard-removed. The job stays registered
+        # so UI policy changes take effect without a restart; purge_expired_cases
+        # is a no-op while retention is disabled (0).
         scheduler.add_job(
             func=_purge_cases,
             trigger='cron',

@@ -233,6 +233,9 @@ class OrgSettingsForm(FlaskForm):
     audit_retention_days = IntegerField(
         'Audit Log Retention (days; 0 disables)',
         validators=[Optional(), NumberRange(min=0)], default=365)
+    case_retention_days = IntegerField(
+        'Deleted Case Retention (days; 0 disables)',
+        validators=[Optional(), NumberRange(min=0)], default=365)
 
 
 class AdminCreateUserForm(FlaskForm):

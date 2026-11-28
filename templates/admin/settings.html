@@ -59,6 +59,20 @@
                     </div>
 
                     <hr class="my-4">
+                    <h5>Deleted Case Retention (M8)</h5>
+                    <p class="text-muted mb-4">Soft-deleted cases older than this many days are permanently
+                        purged by the scheduled job. Set 0 to keep them indefinitely. Preview eligible cases
+                        and run the purge from the <a href="{{ url_for('cases.list_deleted_cases') }}">deleted
+                        cases page</a>.</p>
+                    <div class="mb-3 col-md-6">
+                        {{ form.case_retention_days.label(class="form-label") }}
+                        {{ form.case_retention_days(class="form-control", min=0) }}
+                        {% for error in form.case_retention_days.errors %}
+                            <div class="text-danger small">{{ error }}</div>
+                        {% endfor %}
+                    </div>
+
+                    <hr class="my-4">
                     <h5>Audit Retention (M7)</h5>
                     <p class="text-muted mb-4">Audit rows older than this many days are exported to CSV and
                         then purged by the scheduled job. Set 0 to keep them indefinitely. You can also

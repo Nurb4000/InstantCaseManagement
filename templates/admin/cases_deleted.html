@@ -4,13 +4,47 @@
     <h2 class="mb-0">Deleted Cases</h2>
     <div class="d-flex gap-2">
         <a href="{{ url_for('cases.all_cases') }}" class="btn btn-outline-secondary"><i class="fas fa-arrow-left"></i> Back to Cases</a>
-        <form method="POST" action="{{ url_for('cases.purge_cases_route') }}" class="d-inline"
-              onsubmit="return confirm('Permanently delete all cases past the retention window? This cannot be undone.');">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button type="submit" class="btn btn-outline-danger"><i class="fas fa-trash-alt"></i> Purge Expired</button>
-        </form>
+        <a href="{{ url_for('admin.org_settings') }}" class="btn btn-outline-secondary">Retention Settings</a>
+        <a href="{{ url_for('admin.list_audit_log', action='case_purge') }}" class="btn btn-outline-secondary">Purge History</a>
     </div>
 </div>
+
+<div class="card bg-dark border-secondary mb-4">
+    <div class="card-body">
+        <h5 class="card-title">Retention Policy (M8)</h5>
+        {% if retention_days %}
+            <p class="mb-2">Soft-deleted cases older than <strong>{{ retention_days }} day(s)</strong>
+                (deleted before <strong>{{ cutoff | local_fmt }}</strong>) are eligible for permanent deletion.</p>
+            <p class="mb-0"><strong>{{ eligible | length }}</strong> case(s) eligible for purge.</p>
+            {% if eligible %}
+                <ul class="mt-2 mb-0">
+                    {% for case in eligible %}
+                        <li>#{{ case.id }} — {{ case.title }}
+                            (deleted {{ case.deleted_at | local_fmt('%Y-%m-%d') }})</li>
+                    {% endfor %}
+                </ul>
+            {% endif %}
+        {% else %}
+            <p class="mb-0">Automatic purge is <strong>disabled</strong> (retention = 0). Deleted cases are kept
+                indefinitely until the policy is changed in Organization Settings.</p>
+        {% endif %}
+    </div>
+</div>
+
+{% if retention_days and eligible %}
+    <form method="POST" action="{{ url_for('cases.purge_cases_route') }}" class="mb-4"
+          onsubmit="return confirm('Permanently delete {{ eligible | length }} case(s)? This cannot be undone.');">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label for="confirmation" class="form-label text-muted small mb-1">
+            Type <strong>PURGE</strong> to confirm permanent deletion
+        </label>
+        <div class="d-flex gap-2">
+            <input type="text" id="confirmation" name="confirmation" class="form-control w-auto"
+                   placeholder="PURGE" required autocomplete="off">
+            <button type="submit" class="btn btn-outline-danger"><i class="fas fa-trash-alt"></i> Purge Eligible Cases</button>
+        </div>
+    </form>
+{% endif %}
 
 {% if cases %}
     <div class="table-responsive">
