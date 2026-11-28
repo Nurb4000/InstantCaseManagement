@@ -8,7 +8,10 @@ from flask import Blueprint, render_template, request, redirect, url_for, flash,
 from flask_login import login_required, current_user
 from werkzeug.utils import secure_filename
 
+from sqlalchemy import or_
+
 from app import db
+from app.csv_utils import csv_response
 from app.models import Case, Comment, Attachment, User, Group, CaseState, CaseType, CaseCategory, OLAEvent, Notification
 from app.forms import CaseForm, CommentForm, AssignForm, EditCaseForm
 from app.ola import start_ola, stop_ola, restart_ola, update_ola, get_ola_elapsed, get_ola_remaining_hours
@@ -331,20 +334,17 @@ def notifications_read_all():
 
 
 def _csv_response(cases, filename):
-    out = StringIO()
-    w = csv.writer(out)
-    w.writerow(['ID', 'Title', 'Description', 'Submitted By', 'Submitted For',
-                'Assigned To', 'Group', 'State', 'Status', 'Type', 'Category',
-                'Created', 'Resolved'])
+    rows = [['ID', 'Title', 'Description', 'Submitted By', 'Submitted For',
+             'Assigned To', 'Group', 'State', 'Status', 'Type', 'Category',
+             'Created', 'Resolved']]
     for c in cases:
-        w.writerow([c.id, c.title, c.description, c.user.username,
-                    c.submitted_for or '',
-                    c.assigned_to.username if c.assigned_to else '',
-                    c.assignment_group.name if c.assignment_group else '',
-                    c.state.name if c.state else '', c.status, c.case_type,
-                    c.category, c.created_date, c.resolved_date or ''])
-    return Response(out.getvalue(), mimetype='text/csv',
-                    headers={'Content-Disposition': f'attachment; filename={filename}'})
+        rows.append([c.id, c.title, c.description, c.user.username,
+                     c.submitted_for or '',
+                     c.assigned_to.username if c.assigned_to else '',
+                     c.assignment_group.name if c.assignment_group else '',
+                     c.state.name if c.state else '', c.status, c.case_type,
+                     c.category, c.created_date, c.resolved_date or ''])
+    return csv_response(rows, filename)
 
 
 @cases_bp.route('/export/assigned')
@@ -833,19 +833,51 @@ def download_attachment(attachment_id):
 @cases_bp.route('/api/cases')
 @login_required
 def api_cases():
+    """L2: paginated JSON view of the cases the caller may see.
+
+    Query parameters: ``q`` (title/description substring), ``status`` (exact),
+    ``page`` (1-based), ``per_page`` (1-100, default 20). Staff are limited to
+    their groups; other users see only cases they submitted. Soft-deleted
+    cases are excluded, matching every other case list.
+    """
+    query = _live(Case.query)
     if current_user.is_staff:
         group_ids = user_group_ids(current_user)
-        cases = _live(Case.query).filter(Case.assignment_group_id.in_(group_ids)).all() if group_ids else []
+        query = (query.filter(Case.assignment_group_id.in_(group_ids))
+                 if group_ids else query.filter(db.false()))
     else:
-        cases = _live(Case.query).filter_by(user_id=current_user.id).all()
-    return jsonify([{
-        'id': case.id,
-        'title': case.title,
-        'description': case.description,
-        'created_date': case.created_date.isoformat(),
-        'status': case.status,
-        'assigned_to': case.assigned_to.username if case.assigned_to else None,
-    } for case in cases])
+        query = query.filter(Case.user_id == current_user.id)
+
+    search = (request.args.get('q') or '').strip()
+    if search:
+        like = f'%{search}%'
+        query = query.filter(or_(Case.title.ilike(like), Case.description.ilike(like)))
+    status = (request.args.get('status') or '').strip()
+    if status:
+        query = query.filter(Case.status == status)
+
+    page = max(1, request.args.get('page', 1, type=int) or 1)
+    per_page = min(100, max(1, request.args.get('per_page', 20, type=int) or 20))
+    result = query.order_by(Case.created_date.desc()).paginate(
+        page=page, per_page=per_page, error_out=False)
+
+    return jsonify({
+        'page': result.page,
+        'per_page': result.per_page,
+        'total': result.total,
+        'pages': result.pages,
+        'cases': [{
+            'id': case.id,
+            'title': case.title,
+            'description': case.description,
+            'created_date': case.created_date.isoformat() if case.created_date else None,
+            'status': case.status,
+            'priority': case.priority,
+            'state': case.state.name if case.state else None,
+            'group': case.assignment_group.name if case.assignment_group else None,
+            'assigned_to': case.assigned_to.username if case.assigned_to else None,
+        } for case in result.items],
+    })
 
 
 def _preserve_params():

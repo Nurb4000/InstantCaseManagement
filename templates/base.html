@@ -336,21 +336,31 @@
             return cells;
         }
 
-        // create grips — direct width on every cell + html width attribute
+        // L8: wrap wide sortable tables so they scroll rather than overflow the
+        // page, and make headers keyboard-operable with aria-sort state.
         document.querySelectorAll('table.sortable').forEach(function(tbl) {
+            if (!tbl.parentElement.classList.contains('table-responsive')) {
+                var wrap = document.createElement('div');
+                wrap.className = 'table-responsive';
+                tbl.parentNode.insertBefore(wrap, tbl);
+                wrap.appendChild(tbl);
+            }
             tbl.querySelectorAll('th').forEach(function(th) {
+                th.setAttribute('tabindex', '0');
+                th.setAttribute('aria-sort', 'none');
                 var grip = document.createElement('span');
                 grip.className = 'col-grip';
+                grip.setAttribute('aria-hidden', 'true');
                 grip.style.cssText = 'position:absolute;top:0;right:0;width:12px;height:100%;cursor:col-resize;z-index:2;background:rgba(255,255,255,0.12);';
                 grip.addEventListener('mouseenter', function() { grip.style.background = 'rgba(255,255,255,0.35)'; });
                 grip.addEventListener('mouseleave', function() { grip.style.background = 'rgba(255,255,255,0.12)'; });
-                grip.addEventListener('mousedown', function(e) {
+                grip.addEventListener('pointerdown', function(e) {
                     e.stopPropagation();
                     e.preventDefault();
                     var idx = _colIdx(th);
-                    var tbl = th.closest('table');
+                    var table = th.closest('table');
                     _rsz = {
-                        cells: _colCells(tbl, idx),
+                        cells: _colCells(table, idx),
                         x: e.clientX,
                         w: th.offsetWidth
                     };
@@ -362,7 +372,7 @@
             });
         });
 
-        document.addEventListener('mousemove', function(e) {
+        document.addEventListener('pointermove', function(e) {
             if (!_rsz) return;
             var w = Math.max(20, _rsz.w + e.clientX - _rsz.x);
             _rsz.cells.forEach(function(c) {
@@ -372,20 +382,18 @@
             });
         });
 
-        document.addEventListener('mouseup', function() {
+        function _endResize() {
             _rsz = null;
             document.body.style.cursor = '';
             document.body.style.userSelect = '';
-        });
+        }
+        document.addEventListener('pointerup', _endResize);
+        document.addEventListener('pointercancel', _endResize);
 
         // sort — skip clicks on the grip
-        document.addEventListener('click', function(e) {
-            if (e.target.closest('.col-grip')) return;
-            var th = e.target.closest('th');
-            if (!th) return;
+        function _sortBy(th) {
             var table = th.closest('table.sortable');
             if (!table) return;
-
             var tbody = table.querySelector('tbody');
             if (!tbody) return;
 
@@ -393,9 +401,13 @@
             var asc = !th.classList.contains('sort-asc');
             th.classList.toggle('sort-asc', asc);
             th.classList.toggle('sort-desc', !asc);
+            th.setAttribute('aria-sort', asc ? 'ascending' : 'descending');
 
             table.querySelectorAll('th').forEach(function(h) {
-                if (h !== th) h.classList.remove('sort-asc', 'sort-desc');
+                if (h !== th) {
+                    h.classList.remove('sort-asc', 'sort-desc');
+                    h.setAttribute('aria-sort', 'none');
+                }
             });
 
             var rows = Array.from(tbody.querySelectorAll('tr')).sort(function(a, b) {
@@ -405,6 +417,19 @@
                 return asc ? va.localeCompare(vb) : vb.localeCompare(va);
             });
             rows.forEach(function(r) { tbody.appendChild(r); });
+        }
+
+        document.addEventListener('click', function(e) {
+            if (e.target.closest('.col-grip')) return;
+            var th = e.target.closest('th');
+            if (th) _sortBy(th);
+        });
+        document.addEventListener('keydown', function(e) {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            var th = e.target.closest('th');
+            if (!th || !th.closest('table.sortable')) return;
+            e.preventDefault();
+            _sortBy(th);
         });
     </script>
     {% block scripts %}{% endblock %}

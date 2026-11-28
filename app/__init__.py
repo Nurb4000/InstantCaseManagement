@@ -22,13 +22,23 @@ _WEAK_SECRETS = {
     '', 'secret', 'changeme', 'changeme123', 'dev', 'development', 'test',
     'random', 'your-secret-key', 'replace-me', 'generate-a-random-secret-key-here',
     'please-change-me', 'change-me',
+    # H12: values shipped in .env.example must never be usable verbatim.
+    'set-a-long-random-secret-key-here',
 }
+
+# Obvious instructional placeholders, e.g. "SET-...-HERE" / "CHANGE_ME_NOW".
+_WEAK_SECRET_PATTERNS = ('set-a-', 'set_', 'change-me', 'changeme', 'replace-me',
+                         'please-change', 'change-this', 'before-deploying',
+                         'your-secret', 'here', 'example')
 
 
 def _is_weak_secret(key):
     if not key or len(key) < 32:
         return True
-    return key.lower() in _WEAK_SECRETS
+    lowered = key.lower()
+    if lowered in _WEAK_SECRETS:
+        return True
+    return any(token in lowered for token in _WEAK_SECRET_PATTERNS)
 
 
 def _is_flask_db_command():

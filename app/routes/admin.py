@@ -6,6 +6,7 @@ from flask_login import login_required, current_user
 
 from app import db, crypto
 from app.audit import log_audit
+from app.csv_utils import csv_response
 from app.models import User, Group, Case, CaseState, CaseType, CaseCategory, OrgSetting
 from app.forms import GroupForm, UserGroupForm, CaseStateForm, AdminPasswordResetForm, CaseTypeForm, CaseCategoryForm, AdminEditUserForm, AdminCreateUserForm, OrgSettingsForm
 
@@ -648,6 +649,22 @@ def org_settings():
 
 
 
+def _audit_query():
+    """M7: one filter builder shared by the audit view and its CSV export."""
+    from app.models import AuditLog
+
+    query = AuditLog.query
+    for arg, column in (
+        ('action', AuditLog.action),
+        ('target', AuditLog.target_type),
+        ('actor', AuditLog.actor_name),
+    ):
+        value = (request.args.get(arg) or '').strip()
+        if value:
+            query = query.filter(column.ilike(f'%{value}%'))
+    return query
+
+
 @admin_bp.route('/audit-log')
 @login_required
 @admin_required
@@ -655,19 +672,11 @@ def list_audit_log():
     """F2: read-only view of the administrative audit trail."""
     from app.models import AuditLog
 
-    query = AuditLog.query
-    action_filter = request.args.get('action', '').strip()
-    target_filter = request.args.get('target', '').strip()
-    actor_filter = request.args.get('actor', '').strip()
+    action_filter = (request.args.get('action') or '').strip()
+    target_filter = (request.args.get('target') or '').strip()
+    actor_filter = (request.args.get('actor') or '').strip()
 
-    if action_filter:
-        query = query.filter(AuditLog.action.ilike(f'%{action_filter}%'))
-    if target_filter:
-        query = query.filter(AuditLog.target_type.ilike(f'%{target_filter}%'))
-    if actor_filter:
-        query = query.filter(AuditLog.actor_name.ilike(f'%{actor_filter}%'))
-
-    query = query.order_by(AuditLog.timestamp.desc()).limit(500)
+    query = _audit_query().order_by(AuditLog.timestamp.desc()).limit(500)
     logs = query.all()
 
     actions = (
@@ -692,18 +701,12 @@ def export_audit_log():
 
     from app.models import AuditLog
 
-    query = AuditLog.query.order_by(AuditLog.timestamp.asc())
-    if request.args.get('action'):
-        query = query.filter(AuditLog.action.ilike(f'%{request.args.get("action")}%'))
+    query = _audit_query()  # M7: same filters as the on-screen view.
 
-    out = StringIO()
-    w = csv.writer(out)
-    w.writerow(['timestamp', 'action', 'actor', 'target_type', 'target_id', 'details'])
-    for log in query.all():
+    rows = [['timestamp', 'action', 'actor', 'target_type', 'target_id', 'details']]
+    for log in query.order_by(AuditLog.timestamp.asc()).all():
         ts = (log.timestamp or datetime.utcnow()).strftime('%Y-%m-%d %H:%M:%S')
-        w.writerow([ts, log.action, log.actor_name or '', log.target_type or '',
-                    log.target_id or '', log.details or ''])
+        rows.append([ts, log.action, log.actor_name or '', log.target_type or '',
+                     log.target_id or '', log.details or ''])
 
-    response = Response(out.getvalue(), mimetype='text/csv')
-    response.headers['Content-Disposition'] = 'attachment; filename=audit_log.csv'
-    return response
+    return csv_response(rows, 'audit_log.csv')

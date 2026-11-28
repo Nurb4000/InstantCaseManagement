@@ -7,6 +7,7 @@ from flask_login import login_required, current_user
 from io import StringIO
 
 from app import db
+from app.csv_utils import csv_response
 from app.models import Case, Comment, SLAEvent, CaseType, Group
 from app.routes.cases import _date_filter
 
@@ -214,39 +215,32 @@ def export():
     cases = query.order_by(Case.created_date.asc()).all()
     data = _report_data(cases, granularity)
 
-    out = StringIO()
-    w = csv.writer(out)
-    w.writerow(['Case-Tool Report — Reporting (F1)'])
-    w.writerow([])
-    w.writerow(['Metric', 'Value'])
-    w.writerow(['Total cases', data['total']])
-    w.writerow(['Open cases', data['open']])
-    w.writerow(['Resolved cases', data['resolved']])
-    w.writerow(['SLA compliance rate', f"{data['compliance_rate']:.1f}%" if data['compliance_rate'] is not None else 'N/A'])
-    w.writerow(['Compliant cases', data['compliant_ok']])
-    w.writerow(['Breached cases', data['breached_count']])
-    w.writerow(['Avg first response', _format_hours(data['avg_response'])])
-    w.writerow(['Avg resolution time', _format_hours(data['avg_resolve'])])
-    w.writerow([])
-    w.writerow(['Case volume by period', '', 'Granularity', granularity])
-    for row in data['volume']:
-        w.writerow([row['label'], row['count']])
-    w.writerow([])
-    w.writerow(['Cases by group'])
-    for label, count in sorted(data['by_group'].items(), key=lambda kv: (-kv[1], str(kv[0]))):
-        w.writerow([label, count])
-    w.writerow([])
-    w.writerow(['Cases by type'])
-    for label, count in sorted(data['by_type'].items(), key=lambda kv: (-kv[1], str(kv[0]))):
-        w.writerow([label, count])
-    w.writerow([])
-    w.writerow(['Cases by status'])
-    for label, count in sorted(data['by_status'].items(), key=lambda kv: (-kv[1], str(kv[0]))):
-        w.writerow([label, count])
-    w.writerow([])
-    w.writerow(['Resolved cases by agent'])
-    for label, count in sorted(data['resolved_by_agent'].items(), key=lambda kv: (-kv[1], str(kv[0]))):
-        w.writerow([label, count])
+    rows = [
+        ['Case-Tool Report — Reporting (F1)'],
+        [],
+        ['Metric', 'Value'],
+        ['Total cases', data['total']],
+        ['Open cases', data['open']],
+        ['Resolved cases', data['resolved']],
+        ['SLA compliance rate',
+         f"{data['compliance_rate']:.1f}%" if data['compliance_rate'] is not None else 'N/A'],
+        ['Compliant cases', data['compliant_ok']],
+        ['Breached cases', data['breached_count']],
+        ['Avg first response', _format_hours(data['avg_response'])],
+        ['Avg resolution time', _format_hours(data['avg_resolve'])],
+        [],
+        ['Case volume by period', '', 'Granularity', granularity],
+    ]
+    rows.extend([r['label'], r['count']] for r in data['volume'])
+    for heading, key in (
+        ('Cases by group', 'by_group'),
+        ('Cases by type', 'by_type'),
+        ('Cases by status', 'by_status'),
+        ('Resolved cases by agent', 'resolved_by_agent'),
+    ):
+        rows.append([])
+        rows.append([heading])
+        rows.extend([label, count] for label, count in
+                    sorted(data[key].items(), key=lambda kv: (-kv[1], str(kv[0]))))
 
-    return Response(out.getvalue(), mimetype='text/csv',
-                    headers={'Content-Disposition': 'attachment; filename=reports.csv'})
+    return csv_response(rows, 'reports.csv')

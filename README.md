@@ -1,85 +1,108 @@
 # InstantCaseManagement
-Simple case management tool     
 
+A simple, self-hosted web-based case management tool for small teams.
 
-Purpose is to be a simple web based case management tool for small groups. 
-Current feature set
-- Python + Flask based gunicorn is also an option for larger installs.
-- User Signups
-- SQLite back-end + SQL Alchemy if you need to change the database back-end for a larger concurrent user base.
-- Group memberships
-- Case assignments and routing
-- Exporting to CSV
-- Rudimentary search 
-- Column sorting by clicking the header
-- Columns can now be resized
-- Dashboard of current assignments includng yours, other team members and unassigned to your groups.
-- Classification using 'type' and 'category'
-- Case State classification
-- Admin pages to update/change users, add/remove groups, and update lists for: classification, state, type
-- Supports attachments. they are stored as files, not in the databaes to reduce bloat
-- Users can view and add comments/attachments to their submitted cases
-- Can also change who submission is for, if not the actual submitter.
-- Submissions automatically go to the 'triage' team.
-- Can now manually create users and not rely on self-registration
-- Email is now available
-    - Can email user from case
-    - Notices goes to assignee on assignment
-    - Notice goes owner on comments added, SLA events
-    - If no owner, notices of comments and events go to group manager
-    - User gets email summary on resolution
-    - Incoming mail for updates - **future feature**
-- Groups now have a manager for notices
-- Groups now have working hours, to use with OLA. ( not an industry standard, but was a request )
-- Org level working hours for SLA.
-- OLA
-    - This is the 'pickup out of group' timer.
-    - Each group can have their own pickup requirement, or none.
-- SLA 
-    - This is the resolution timer
-    - Allocated time is based on case type. Can also be none.
-    - Will pause clock when state is with customer, or waiting for approval to resolve. 
-    - Clock will recalculate based on create time if case type is changed. it does not 'reset'.
-- Now has a simple chat interface, accessable via main menu at the top.
-    - Chat connects to extenral llama.cpp endpoints. One is for users, the other is for staff, so you can have targeted models if you like.
-    - in env file it has the endpoint url and system prompt for each. You will want to adjust that to fit your needs.
-- Knowledge base (F11)
-    - Admins author/publish articles; end users can browse and search them.
-    - Resolved cases can be promoted into draft articles in one click.
-    - Chat is grounded (RAG) in published articles; staff chat also searches resolved cases in the staff member's groups.
- 
+Python + Flask with SQLite by default (SQLAlchemy makes another backend possible).
+Gunicorn is supported for larger installs; see [Deployment](#deployment).
 
+## Features
 
+| Area | What it does |
+|---|---|
+| Accounts | Signups (optionally disabled), manual user creation, staff/admin roles, group memberships, progressive CAPTCHA and login throttling, TOTP two-factor auth, forced password change after an admin reset |
+| Cases | Submit, assign, transfer, take ownership, classify by type/category, track state, private file attachments, comments, email customer, priority P1–P5 with triage-first ordering |
+| Dashboards | Your cases, other staff assignments, unassigned cases in your groups; searchable/sortable/resizable tables |
+| SLA / OLA | Business-hours-based resolution timer (SLA) and group pickup timer (OLA), countdown colours, pause/resume, breach events and notifications. **SLA pauses in configured "with customer" / approval states** |
+| Reporting (F1) | Volume by day/week/month, by group/type/status, resolved-by-agent, SLA compliance, first-response and resolution averages, CSV export |
+| Audit trail (F2) | Administrative actions recorded with actor/target/details, filterable, CSV export |
+| Notifications (F7) | In-app notification centre with unread nav badge for assignments and SLA/OLA breaches |
+| Bulk operations (F9) | Bulk state change, assign, priority, transfer, resolve and delete; CSV import |
+| Soft delete & retention (F5) | Deleted-cases view with restore/purge; configurable automatic retention purge |
+| Duplicate detection (F6) | Warns on near-identical submissions and skips duplicate CSV rows |
+| Knowledge base & chat (F11) | Admin-authored articles, promotion of resolved cases to drafts, llama.cpp chat grounded in published articles (and resolved cases for staff) |
+| Email | Outgoing mail via SMTP: assignment notices, comments, SLA events, resolution summaries, "email customer" from a case |
 
-To get started, i would suggest a virtual environment. 
-- Requirements.txt is there
-- 2 example environment file is there for a few of the settings. You want your real one to be .env after review and possible edit. 
-- Default admin password is in the .env file. Be sure to change that either in env or after first login to something a bit more complex.
+## Quick start
 
-Some screenshots below
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
 
-<img width="985" height="730" alt="image" src="https://github.com/user-attachments/assets/ab00f4f4-e773-4b16-a3fc-194374a0315c" />
-<img width="881" height="609" alt="image" src="https://github.com/user-attachments/assets/36a5c53c-9836-40ef-8b04-9285c0f8ada0" />
-<img width="559" height="331" alt="image" src="https://github.com/user-attachments/assets/0177bfcb-27e7-49b4-b710-e2491c4e2761" />
-<img width="710" height="670" alt="image" src="https://github.com/user-attachments/assets/c250cdde-c080-4fde-a2d2-bc6b73f74ca7" />
-<img width="747" height="434" alt="image" src="https://github.com/user-attachments/assets/b72d911f-9b85-4db8-bc39-803c72d4e1b1" />
-<img width="942" height="663" alt="image" src="https://github.com/user-attachments/assets/6176875a-3852-4260-9697-e5076febdc24" />
-<img width="894" height="792" alt="image" src="https://github.com/user-attachments/assets/95ca7ad5-8ebc-4aef-a55f-34dcf00c983f" />
-<img width="479" height="90" alt="image" src="https://github.com/user-attachments/assets/b0a9b6bc-1f2f-4bb0-be4c-0635370ab231" />
-<img width="1191" height="805" alt="image" src="https://github.com/user-attachments/assets/f8962608-45b8-4e7c-9abd-97d147f9f441" />
+cp .env.example .env
+# Generate a SECRET_KEY and set ADMIN_CREATE / ADMIN_PASSWORD (see below)
+python -c "import os; print(os.urandom(32).hex())"
 
+flask db upgrade          # mandatory: the schema is built by Flask-Migrate
+flask run                 # or: gunicorn -w 1 'run:app' -b 0.0.0.0:5000
+```
 
+`create_app()` also calls `flask db upgrade` on startup, but running it explicitly
+as a release step is recommended so schema errors surface before the web process
+starts. On first launch an admin account is created **only** when `ADMIN_CREATE`
+is truthy _and_ `ADMIN_PASSWORD` is a strong password (12+ characters with upper,
+lower, number and symbol). If either is missing or weak, no admin is created and
+an error is logged — there is no default admin password.
 
+### Tests
 
+```bash
+python -m pytest -q
+```
 
+The suite builds temporary SQLite databases through the real migration path.
 
+## Configuration
 
+Copy `.env.example` to `.env` and review every value. The application refuses to
+start in production with a short or placeholder `SECRET_KEY`.
 
+| Variable | Default | Purpose |
+|---|---|---|
+| `SECRET_KEY` | *(required)* | Session/CSRF signing key. Must be 32+ random characters and not a placeholder |
+| `SECRET_KEY_ALLOW_WEAK` | false | Escape hatch for local development only |
+| `DATABASE_URL` | `sqlite:///instant_call_center.db` | SQLAlchemy database URL |
+| `UPLOAD_FOLDER` | `uploads` | Attachment storage directory |
+| `ADMIN_CREATE` | false | Create the initial admin on startup |
+| `ADMIN_PASSWORD` | *(unset)* | Password for that initial admin; must be strong |
+| `ALLOW_SELF_REGISTRATION` | true | Set to `false` to require admin-created accounts |
+| `MARKETING_ENABLED` | true | Enables the marketing/footer toggle |
+| `FLASK_DEBUG` | false | Flask debug mode |
+| `FLASK_RUN_HOST` / `FLASK_RUN_PORT` | `0.0.0.0` / `5000` | `flask run` bind address |
+| `CASE_RETENTION_DAYS` | 365 | Auto-purge soft-deleted cases after N days; `0` disables |
+| `STUCK_SLA_PAUSE_HOURS` | — | Recover SLA timers left paused for too long |
+| `SMTP_ENCRYPTION_KEY` | *(unset)* | Fernet key for encrypting stored SMTP passwords; without it passwords are stored in plaintext |
+| `LOGIN_FAIL_WINDOW_MIN` / `LOGIN_FAIL_MAX_ROWS` / `LOGIN_FAIL_HARD_CAP` | — | Failed-login tracking window and caps |
+| `LOGIN_FAIL_DELAY_BASE_S` / `LOGIN_FAIL_DELAY_MAX_S` / `LOGIN_FAIL_COOLDOWN_S` | — | Progressive login delays |
+| `LOGIN_CAPTCHA_AFTER` / `LOGIN_CAPTCHA_TTL_S` | — | When CAPTCHA kicks in and how long a challenge lives |
+| `LLAMA_CPP_USER_URL` / `LLAMA_CPP_STAFF_URL` | local llama.cpp | Chat completion endpoints for end users and staff |
+| `FLASK_ENV` | — | Present in the example file for compatibility; ignored by Flask 3 |
 
+SMTP host, port, credentials, encryption and org working hours are configured in
+the web UI under **Admin → Organization Settings** and stored in the database.
 
+## Case API
 
+`GET /api/cases` returns JSON for the logged-in user (session auth):
 
+| Parameter | Default | Meaning |
+|---|---|---|
+| `q` | — | Case-insensitive substring of title or description |
+| `status` | — | Exact status, e.g. `open` or `resolved` |
+| `page` / `per_page` | `1` / `20` | Pagination; `per_page` is capped at 100 |
 
+Response: `{ "page": 1, "per_page": 20, "total": 42, "pages": 3, "cases": [...] }`.
+Staff only see cases in their groups; everyone else sees only cases they
+submitted. Soft-deleted cases are excluded.
 
+## Deployment
 
-
+- Run migrations as a release step (`flask db upgrade`) and run **one** scheduler
+  process. Migrations and the SLA/OLA/retention scheduler also start inside
+  `create_app()`, so use a single gunicorn worker for SQLite installs or run the
+  app with the scheduler disabled in web workers.
+- Back up both the SQLite file (e.g. `sqlite3 db ".backup backup.db"`) and the
+  `uploads/` directory; attachments live on disk.
+- Health check: `GET /health` returns JSON with database status.
+- For concurrency beyond a small team, move to PostgreSQL and add explicit
+  indexes on the busiest `case` columns.
