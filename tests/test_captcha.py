@@ -88,6 +88,10 @@ def test_login_rejects_wrong_captcha(app, client, monkeypatch):
     """A wrong CAPTCHA answer is rejected and recorded as a failure."""
     from app import auth_security
     monkeypatch.setattr(auth_security, 'CAPTCHA_TRIGGER_FAILURES', 2, raising=True)
+    # M20: pin the challenge so "0" is never accidentally the right answer
+    # (random subtraction can legitimately produce zero).
+    monkeypatch.setattr(auth_security, 'generate_captcha_challenge',
+                        lambda: ('2 + 3', 5), raising=True)
     _register_user(app, 'captchb')
     ip = '198.51.100.10'
 
