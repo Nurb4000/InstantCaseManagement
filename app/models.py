@@ -611,7 +611,13 @@ class EmailLog(db.Model):
     body = db.Column(db.Text, nullable=False)
     sent_date = db.Column(db.DateTime, default=datetime.utcnow)
     direction = db.Column(db.String(20), default='outgoing')
+    # H15: RFC Message-ID is recorded on outgoing mail so replies can be
+    # threaded back to a case, and on inbound mail for idempotent processing.
+    message_id = db.Column(db.String(255), nullable=True, unique=True,
+                           index=True)
+    sender = db.Column(db.String(320), nullable=True)
     # M18: 'sent', 'logged' (no SMTP configured), 'disabled', 'failed'.
+    # H15 adds 'received' for inbound rows.
     status = db.Column(db.String(20), default='sent', index=True)
     error = db.Column(db.String(200), nullable=True)
 

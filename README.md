@@ -26,6 +26,7 @@ Gunicorn is supported for larger installs; see [Deployment](#deployment).
 | Knowledge base & chat (F11/M14/M15/M16/L1) | Admin-authored articles, promotion of resolved cases to drafts, llama.cpp chat grounded in published articles (and resolved cases for staff), configurable model/prompts, an admin-only backend health probe, per-user server-side conversations with retention and deletion, cached BM25 retrieval with configurable caps/caching, an admin retrieval-diagnostics panel, and clickable source links on grounded answers; 2FA setup offers a scannable QR alongside the manual key |
 | Email & notifications (M3/M18/L6) | In-app notifications with preferences, SMTP notifications with explicit delivery status, admin test email, filterable outbox with resend, editable/previewable email templates and optional at-rest encryption enforcement |
 | Email (L4) | Outgoing mail via SMTP: assignment notices, comments, SLA events, resolution summaries, "email customer" from a case. On-behalf submissions can supply a validated customer address separate from the display name; legacy address-like names still work |
+| Inbound mail (H15) | Optional IMAP worker turns replies into case comments: `[Case #N]` subject tags or `In-Reply-To` Message-IDs route them, duplicates are dropped by Message-ID, supported attachments are stored with L5 metadata, and received mail is shown with direction/sender/body on the case page. Disabled unless explicitly enabled |
 
 ## Quick start
 
@@ -69,6 +70,10 @@ start in production with a short or placeholder `SECRET_KEY`.
 | `DATABASE_URL` | `sqlite:///instant_call_center.db` | SQLAlchemy database URL |
 | `UPLOAD_FOLDER` | `uploads` | Attachment storage directory |
 | `ATTACHMENT_SCAN_COMMAND` | *(unset)* | Optional scanner command (e.g. `clamdscan --fdpass`); a non-zero exit rejects an upload (L5) |
+| `INBOUND_MAIL_ENABLED` | false | Enable the separate IMAP reply worker (H15) |
+| `IMAP_HOST` / `IMAP_PORT` / `IMAP_USERNAME` / `IMAP_PASSWORD` | *(required when enabled)* | Mailbox credentials for the inbound worker |
+| `IMAP_USE_SSL` / `IMAP_MAILBOX` / `INBOUND_MAIL_QUERY` | true / `INBOX` / `UNSEEN` | IMAP transport, mailbox and search selector |
+| `INBOUND_POLL_INTERVAL_S` / `INBOUND_MAX_ATTACHMENTS` | 60 / 5 | Poll cadence and maximum stored reply attachments |
 | `LOG_FILE` | *(unset)* | Optional rotating (10 MB × 5) request log; stderr logging always stays on |
 | `SCHEDULER_ENABLED` | true | Set `0` in web workers so only the dedicated scheduler process runs jobs |
 | `INIT_DB_ON_START` | true | Set `0` when schema/seed are applied by the release step instead |
@@ -141,6 +146,16 @@ submitted. Soft-deleted cases are excluded.
   down gracefully; web processes never replace the host's signal handlers. For
   SQLite, `gunicorn -w 1 run:app` is also safe. Set `INIT_DB_ON_START=0` in any
   process that must not race the release step.
+  To enable inbound replies (H15), run exactly one poller with the IMAP
+  credentials exported from the environment:
+
+  ```sh
+  INBOUND_MAIL_ENABLED=1 SCHEDULER_ENABLED=0 INIT_DB_ON_START=0 \
+    python inbound_mail_worker.py &
+  ```
+
+  It uses `INBOUND_POLL_INTERVAL_S`, marks successfully processed messages as
+  seen and leaves failures unseen for the next poll.
 - SQLite connections enforce declared foreign keys, use a 30-second busy timeout
   and WAL mode (M21). WAL still allows only one writer at a time; for concurrency
   beyond a small team, move to PostgreSQL and add explicit indexes on the busiest

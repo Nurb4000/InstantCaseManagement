@@ -1,6 +1,7 @@
 import logging
 import os
 import smtplib
+import uuid
 from datetime import datetime
 from email.mime.text import MIMEText
 
@@ -38,10 +39,12 @@ def _get_smtp_config():
     }
 
 
-def _log_result(to, subject, stored_body, case_id, status, error=None):
+def _log_result(to, subject, stored_body, case_id, status, error=None,
+                message_id=None):
     db.session.add(EmailLog(
         recipient=to, subject=subject, body=stored_body, case_id=case_id,
-        direction='outgoing', status=status, error=error))
+        direction='outgoing', status=status, error=error,
+        message_id=message_id))
     db.session.commit()
 
 
@@ -53,8 +56,10 @@ def send_email_result(to, subject, body, case_id=None, log_body=True):
     ``log_body=False`` keeps security-token links out of the outbox.
     """
     stored_body = body if log_body else '[redacted: security token email]'
+    message_id = f'<{uuid.uuid4().hex}@instantcasemanagement.local>'
     if not _env_flag('EMAIL_ENABLED', True):
-        _log_result(to, subject, stored_body, case_id, 'disabled')
+        _log_result(to, subject, stored_body, case_id, 'disabled',
+                    message_id=message_id)
         return False, 'disabled'
 
     try:
@@ -62,10 +67,11 @@ def send_email_result(to, subject, body, case_id=None, log_body=True):
     except RuntimeError as exc:
         logger.error('SMTP credential configuration error: %s', exc)
         _log_result(to, subject, stored_body, case_id, 'failed',
-                    'credential configuration error')
+                    'credential configuration error', message_id=message_id)
         return False, 'failed'
     if not config['server'] or config['server'] == 'localhost':
-        _log_result(to, subject, stored_body, case_id, 'logged')
+        _log_result(to, subject, stored_body, case_id, 'logged',
+                    message_id=message_id)
         logger.info('SMTP is not configured; email to %s was logged only', to)
         return True, 'logged'
 
@@ -73,6 +79,7 @@ def send_email_result(to, subject, body, case_id=None, log_body=True):
     msg['Subject'] = subject
     msg['From'] = config['from_email']
     msg['To'] = to
+    msg['Message-ID'] = message_id
 
     timeout = _env_int('SMTP_TIMEOUT_S', 10)
     retries = _env_int('SMTP_MAX_RETRIES', 1, 0, 5)
@@ -86,13 +93,15 @@ def send_email_result(to, subject, body, case_id=None, log_body=True):
                 if config['username'] and config['password']:
                     s.login(config['username'], config['password'])
                 s.send_message(msg)
-            _log_result(to, subject, stored_body, case_id, 'sent')
+            _log_result(to, subject, stored_body, case_id, 'sent',
+                        message_id=message_id)
             return True, 'sent'
         except (smtplib.SMTPException, OSError) as exc:
             last_error = type(exc).__name__
             logger.warning('SMTP send attempt %s/%s failed: %s',
                            attempt + 1, retries + 1, last_error)
-    _log_result(to, subject, stored_body, case_id, 'failed', last_error)
+    _log_result(to, subject, stored_body, case_id, 'failed', last_error,
+                message_id=message_id)
     return False, 'failed'
 
 

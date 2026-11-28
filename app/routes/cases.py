@@ -1,6 +1,4 @@
 import base64
-import hashlib
-import mimetypes
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -25,21 +23,13 @@ from app.ola import start_ola, stop_ola, restart_ola, update_ola, get_ola_elapse
 from app.sla import start_sla, stop_sla, pause_sla, resume_sla, recalculate_sla, update_sla, get_sla_color, get_sla_pct, get_sla_remaining_hours
 from app.email import notify_group_assignment, notify_user_assignment, notify_comment_added, notify_resolution, send_email
 from app.notifications import create_notification, EVENT_LABELS
-from app.attachment_security import scan_upload
+from app.attachments import (ALLOWED_EXTENSIONS, allowed_file,
+                             save_attachment_payload)
 from app.audit import log_audit
 from app.routing import apply_routing
 from app.state_transitions import apply_state_change
 
 cases_bp = Blueprint('cases', __name__)
-
-ALLOWED_EXTENSIONS = {
-    'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
-    'txt', 'csv', 'png', 'jpg', 'jpeg', 'gif', 'zip',
-}
-
-
-def allowed_file(filename):
-    return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
 def user_group_ids(user):
@@ -1259,21 +1249,7 @@ def upload_attachment(case_id):
         flash('File type not allowed')
         return redirect(url_for('cases.view_case', case_id=case_id))
 
-    original_filename = secure_filename(file.filename)
     payload = file.read()
-    if not payload:
-        flash('The uploaded file is empty')
-        return redirect(url_for('cases.view_case', case_id=case_id))
-    max_bytes = current_app.config.get('MAX_CONTENT_LENGTH') or 16 * 1024 * 1024
-    if len(payload) > max_bytes:
-        flash(f'File is too large (maximum {max_bytes // (1024 * 1024)} MB)')
-        return redirect(url_for('cases.view_case', case_id=case_id))
-    try:
-        scan_upload(payload, original_filename)
-    except ValueError as exc:
-        flash(str(exc), 'error')
-        return redirect(url_for('cases.view_case', case_id=case_id))
-
     replaced = None
     replacement_id = request.form.get('replace_attachment_id', '').strip()
     if replacement_id.isdigit():
@@ -1284,28 +1260,17 @@ def upload_attachment(case_id):
                   'error')
             return redirect(url_for('cases.view_case', case_id=case_id))
 
-    unique_filename = str(uuid.uuid4()) + '_' + original_filename
-    filepath = os.path.join(current_app.config['UPLOAD_FOLDER'], unique_filename)
-    with open(filepath, 'wb') as handle:
-        handle.write(payload)
-    content_type = (mimetypes.guess_type(original_filename)[0]
-                    or file.mimetype or 'application/octet-stream')
-    attachment = Attachment(
-        filename=original_filename,
-        filepath=filepath,
-        case_id=case_id,
-        content_type=content_type[:120],
-        size_bytes=len(payload),
-        checksum_sha256=hashlib.sha256(payload).hexdigest(),
-        uploaded_by_id=current_user.id,
-        replaces_attachment_id=replaced.id if replaced else None,
-    )
-    if replaced is not None:
-        replaced.deleted_at = datetime.utcnow()
+    try:
+        attachment = save_attachment_payload(
+            case_id, file.filename, payload, uploader_id=current_user.id,
+            replaced=replaced)
+    except ValueError as exc:
+        flash(str(exc), 'error')
+        return redirect(url_for('cases.view_case', case_id=case_id))
     db.session.add(attachment)
     db.session.commit()
     action = 'case_attachment_replace' if replaced else 'case_attachment_upload'
-    details = (f'filename="{original_filename}" size={len(payload)} '
+    details = (f'filename="{attachment.filename}" size={attachment.size_bytes} '
                f'sha256={attachment.checksum_sha256} '
                f'by={current_user.username}')
     if replaced:

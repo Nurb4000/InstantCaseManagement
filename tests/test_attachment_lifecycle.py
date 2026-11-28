@@ -5,6 +5,7 @@ import os
 from datetime import datetime, timedelta
 
 from app import db
+from app import attachments as attachment_store
 from app.models import Attachment, AuditLog, Case, User
 from app.routes import cases as case_routes
 
@@ -112,7 +113,7 @@ def test_scanner_and_size_limits_reject_uploads(staff_client, app, tmp_path,
     def reject(payload, filename):
         raise ValueError('Attachment was rejected by the security scan')
 
-    monkeypatch.setattr(case_routes, 'scan_upload', reject)
+    monkeypatch.setattr(attachment_store, 'scan_upload', reject)
     response = _upload(staff_client, cid, data=b'infected')
     assert 'security scan' in response.get_data(as_text=True)
     with app.app_context():
