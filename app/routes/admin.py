@@ -12,7 +12,7 @@ from app.audit import log_audit
 from app.csv_utils import csv_response
 from app.models import (User, Group, Case, CaseState, CaseType, CaseCategory,
                         OrgSetting, RoutingRule, CaseStateTransition,
-                        CaseStateHistory, LoginAttempt)
+                        CaseStateHistory, LoginAttempt, OLAEvent)
 from app.forms import (GroupForm, UserGroupForm, CaseStateForm,
                        AdminPasswordResetForm, CaseTypeForm, CaseCategoryForm,
                        AdminEditUserForm, AdminCreateUserForm, OrgSettingsForm,
@@ -108,6 +108,17 @@ def edit_group(group_id):
     return render_template('admin/group_form.html', form=form, title='Edit Group', group=group)
 
 
+def _group_reference_counts(group_id):
+    """M13: every place a group is referenced, so deletes never hit an FK error."""
+    return {
+        'cases': Case.query.filter(db.or_(
+            Case.assignment_group_id == group_id,
+            Case.ola_group_id == group_id)).count(),
+        'rules': RoutingRule.query.filter_by(group_id=group_id).count(),
+        'ola_events': OLAEvent.query.filter_by(group_id=group_id).count(),
+    }
+
+
 @admin_bp.route('/groups/<int:group_id>/delete', methods=['POST'])
 @login_required
 @admin_required
@@ -116,11 +127,34 @@ def delete_group(group_id):
     if group.users:
         flash('Cannot delete a group that has members. Remove all members first.')
         return redirect(url_for('admin.view_group', group_id=group_id))
+    counts = _group_reference_counts(group.id)
+    if any(counts.values()):
+        target_id = request.form.get('reassign_group_id', type=int)
+        target = Group.query.get(target_id) if target_id else None
+        if target is None or target.id == group.id:
+            flash('That group is referenced by cases/history. Choose a different '
+                  'group to reassign those references to before deleting.')
+            return redirect(url_for('admin.view_group', group_id=group_id))
+        moved = 0
+        for case in Case.query.filter(db.or_(
+                Case.assignment_group_id == group.id,
+                Case.ola_group_id == group.id)).all():
+            if case.assignment_group_id == group.id:
+                case.assignment_group_id = target.id
+            if case.ola_group_id == group.id:
+                case.ola_group_id = target.id
+            moved += 1
+        for rule in RoutingRule.query.filter_by(group_id=group.id).all():
+            rule.group_id = target.id
+        for event in OLAEvent.query.filter_by(group_id=group.id).all():
+            event.group_id = target.id
+        counts['reassigned_to'] = target.name
+        counts['cases_moved'] = moved
     log_audit('group_delete', target_type='Group', target_id=group.id,
-              details=f'name="{group.name}"')
+              details=f'name="{group.name}" references={counts}')
     db.session.delete(group)
     db.session.commit()
-    flash('Group deleted')
+    flash(f'Group "{group.name}" deleted')
     return redirect(url_for('admin.list_groups'))
 
 
@@ -134,7 +168,10 @@ def view_group(group_id):
         ~User.groups.any(Group.id == group_id)
     ).order_by(User.username).all()
     form.user_id.choices = [(u.id, f'{u.username} ({u.email})') for u in available_users]
-    return render_template('admin/group_detail.html', group=group, form=form)
+    other_groups = Group.query.filter(Group.id != group.id).order_by(Group.name).all()
+    return render_template('admin/group_detail.html', group=group, form=form,
+                           reference_counts=_group_reference_counts(group.id),
+                           other_groups=other_groups)
 
 
 @admin_bp.route('/groups/<int:group_id>/users/add', methods=['POST'])
@@ -187,12 +224,97 @@ def toggle_group(group_id):
     return redirect(url_for('admin.list_groups'))
 
 
+def _open_assigned_cases(user_id):
+    """M13: cases still being worked by a departing user."""
+    return Case.query.filter(
+        Case.assigned_to_id == user_id,
+        Case.status != 'resolved',
+        Case.deleted_at.is_(None),
+    ).all()
+
+
+def _active_admin_count(exclude_user_id=None):
+    query = User.query.filter(User.is_admin.is_(True), User.is_active.is_(True))
+    if exclude_user_id is not None:
+        query = query.filter(User.id != exclude_user_id)
+    return query.count()
+
+
 @admin_bp.route('/users')
 @login_required
 @admin_required
 def list_users():
-    users = User.query.order_by(User.username).all()
-    return render_template('admin/users.html', users=users)
+    # M13: default to all accounts so existing links/bookmarks keep working;
+    # the filter lets an admin isolate disabled accounts during offboarding.
+    status = request.args.get('status', 'all')
+    if status == 'active':
+        users = User.query.filter(User.is_active.is_(True)).order_by(User.username).all()
+    elif status == 'disabled':
+        users = User.query.filter(User.is_active.is_(False)).order_by(User.username).all()
+    else:
+        status = 'all'
+        users = User.query.order_by(User.username).all()
+    targets = User.query.filter(
+        User.is_active.is_(True), User.is_staff == True
+    ).order_by(User.username).all()
+    return render_template('admin/users.html', users=users, status=status,
+                           reassign_targets=targets)
+
+
+@admin_bp.route('/users/<int:user_id>/deactivate', methods=['POST'])
+@login_required
+@admin_required
+def deactivate_user(user_id):
+    """M13: block login and hand open work to an active colleague."""
+    user = User.query.get_or_404(user_id)
+    if user.id == current_user.id:
+        flash('You cannot deactivate your own account')
+    elif not user.is_active:
+        flash(f'{user.username} is already disabled')
+    elif user.is_admin and _active_admin_count(user.id) == 0:
+        flash('Cannot disable the last active administrator')
+    else:
+        target_id = request.form.get('reassign_to', type=int)
+        target = User.query.get(target_id) if target_id else None
+        if target and (not target.is_active or target.id == user.id):
+            target = None
+        cases = _open_assigned_cases(user.id)
+        for case in cases:
+            case.assigned_to_id = target.id if target else None
+        original_groups = len(user.groups)
+        for group in list(user.groups):
+            user.groups.remove(group)
+        managed = [g for g in Group.query.filter_by(manager_id=user.id).all()]
+        for group in managed:
+            group.manager_id = None
+        user.is_active = False
+        user.disabled_at = datetime.utcnow()
+        db.session.commit()
+        destination = target.username if target else 'unassigned'
+        log_audit(
+            'user_deactivate', target_type='User', target_id=user.id,
+            details=(f'username="{user.username}" reassigned={len(cases)} '
+                     f'to="{destination}" groups_removed={original_groups} '
+                     f'manager_cleared={len(managed)}'))
+        flash(f'{user.username} disabled; {len(cases)} open case(s) '
+              f'reassigned to {destination}')
+    return redirect(url_for('admin.list_users', status='disabled'))
+
+
+@admin_bp.route('/users/<int:user_id>/reactivate', methods=['POST'])
+@login_required
+@admin_required
+def reactivate_user(user_id):
+    """M13: restore access after an approved return."""
+    user = User.query.get_or_404(user_id)
+    if not user.is_active:
+        user.is_active = True
+        user.disabled_at = None
+        db.session.commit()
+        log_audit('user_reactivate', target_type='User', target_id=user.id,
+                  details=f'username="{user.username}"')
+        flash(f'{user.username} can log in again. Re-add group memberships if needed.')
+    return redirect(url_for('admin.list_users', status='active'))
 
 
 @admin_bp.route('/users/<int:user_id>/toggle-staff', methods=['POST'])
@@ -235,7 +357,11 @@ def toggle_admin(user_id):
 def view_user(user_id):
     user = User.query.get_or_404(user_id)
     all_groups = Group.query.order_by(Group.name).all()
-    return render_template('admin/user_detail.html', user=user, all_groups=all_groups)
+    reassign_targets = User.query.filter(
+        User.is_active.is_(True), User.is_staff == True, User.id != user.id
+    ).order_by(User.username).all()
+    return render_template('admin/user_detail.html', user=user,
+                           all_groups=all_groups, reassign_targets=reassign_targets)
 
 
 @admin_bp.route('/users/<int:user_id>/reset-password', methods=['GET', 'POST'])

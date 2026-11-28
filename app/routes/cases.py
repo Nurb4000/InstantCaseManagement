@@ -399,7 +399,8 @@ def all_cases():
         update_sla(case)
     db.session.commit()
     states = CaseState.query.filter_by(hidden=False).order_by(CaseState.sort_order).all()
-    staff = User.query.filter(User.is_staff == True).order_by(User.username).all()
+    staff = User.query.filter(User.is_staff == True,
+                              User.is_active.is_(True)).order_by(User.username).all()
     # M4: only offer transfer targets the actor is allowed to use.
     groups = Group.query.order_by(Group.name).all() if current_user.is_admin else \
         Group.query.filter(Group.id.in_(user_group_ids(current_user))).order_by(Group.name).all()
@@ -765,11 +766,12 @@ def view_case(case_id):
 
     if current_user.is_staff and (current_user.is_admin or case.assignment_group_id in user_group_ids(current_user)):
         if current_user.is_admin:
-            group_users = User.query.filter_by(is_staff=True).order_by(User.username).all()
+            group_users = User.query.filter_by(is_staff=True, is_active=True).order_by(User.username).all()
         else:
             group_ids = user_group_ids(current_user)
             group_users = User.query.filter(
                 User.is_staff == True,
+                User.is_active.is_(True),
                 User.groups.any(Group.id.in_(group_ids))
             ).order_by(User.username).all()
         assign_form.assigned_to.choices = [
@@ -855,16 +857,19 @@ def assign_case(case_id):
     case = _load_case(case_id)
     form = AssignForm()
     if current_user.is_admin:
-        group_users = User.query.filter_by(is_staff=True).order_by(User.username).all()
+        group_users = User.query.filter_by(is_staff=True, is_active=True).order_by(User.username).all()
     else:
         group_ids = user_group_ids(current_user)
         group_users = User.query.filter(
             User.is_staff == True,
+            User.is_active.is_(True),
             User.groups.any(Group.id.in_(group_ids))
         ).all()
     form.assigned_to.choices = [(u.id, u.username) for u in group_users]
     if form.validate_on_submit():
         user = User.query.get(form.assigned_to.data)
+        if user and not user.is_active:
+            user = None
         if user:
             assigned = False
             if current_user.is_admin:
@@ -1336,7 +1341,7 @@ def bulk_action():
 
     elif action == 'assign':
         target_user = User.query.get(request.form.get('assigned_to', type=int)) if request.form.get('assigned_to', type=int) else None
-        if not target_user or not target_user.is_staff:
+        if not target_user or not target_user.is_staff or not target_user.is_active:
             flash('Select a valid staff assignee')
             return redirect(url_for('cases.all_cases', **_preserve_params()))
         for case in candidates:

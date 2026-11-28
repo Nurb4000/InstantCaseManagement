@@ -13,7 +13,10 @@ auth_bp = Blueprint('auth', __name__)
 
 @login_manager.user_loader
 def load_user(user_id):
-    return User.query.get(int(user_id))
+    # M13: a disabled account's existing session/cookie must stop working
+    # immediately, not just at the next password login.
+    user = User.query.get(int(user_id))
+    return user if user is not None and user.is_active else None
 
 
 @auth_bp.route('/login', methods=['GET', 'POST'])
@@ -45,6 +48,11 @@ def login():
                 challenge = auth_security.regenerate_captcha_challenge()
                 return render_template('login.html', form=form, captcha_challenge=challenge)
         user = User.query.filter_by(username=username).first()
+        if user and not user.is_active:
+            # M13: offboarded accounts never reach login_user() or the MFA step.
+            auth_security.record_login_attempt(username, ip, success=False)
+            flash('This account has been disabled. Contact an administrator.', 'error')
+            return render_template('login.html', form=LoginForm(), captcha_challenge=challenge)
         if user and user.check_password(form.password.data):
             auth_security.record_login_attempt(username, ip, success=True)
             auth_security.clear_captcha_for_session()
@@ -136,6 +144,12 @@ def login_mfa():
     form = LoginMfaForm()
     if form.validate_on_submit():
         user = User.query.get(user_id)
+        if user is not None and not user.is_active:
+            # M13: an account disabled between password and code entry cannot
+            # complete the second factor.
+            session.pop('mfa_user_id', None)
+            flash('This account has been disabled. Contact an administrator.', 'error')
+            return redirect(url_for('auth.login'))
         from app.totp import verify_totp
         if user and user.totp_secret and verify_totp(user.totp_secret, form.code.data):
             session.pop('mfa_user_id', None)

@@ -15,6 +15,14 @@
                 <dl class="row mb-0">
                     <dt class="col-sm-4">Username</dt><dd class="col-sm-8">{{ user.username }}</dd>
                     <dt class="col-sm-4">Email</dt><dd class="col-sm-8">{{ user.email }}</dd>
+                    <dt class="col-sm-4">Account</dt>
+                    <dd class="col-sm-8">
+                        {% if user.is_active %}
+                            <span class="badge bg-success">Active</span>
+                        {% else %}
+                            <span class="badge bg-danger">Disabled {{ user.disabled_at or '' }}</span>
+                        {% endif %}
+                    </dd>
                     <dt class="col-sm-4">Roles</dt>
                     <dd class="col-sm-8">
                         {% if user.is_staff %}<span class="badge badge-info">Staff</span>{% endif %}
@@ -38,7 +46,7 @@
             <div class="card-footer d-flex flex-wrap gap-2">
                 <a href="{{ url_for('admin.edit_user', user_id=user.id) }}" class="btn btn-sm btn-primary">Edit User</a>
                 <a href="{{ url_for('admin.reset_password', user_id=user.id) }}" class="btn btn-sm btn-outline-warning">Reset Password</a>
-                {% if user.id != current_user.id %}
+                {% if user.id != current_user.id and user.is_active %}
                     <form method="POST" action="{{ url_for('admin.toggle_staff', user_id=user.id) }}" class="d-inline">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <button type="submit" class="btn btn-sm btn-outline-secondary">
@@ -50,6 +58,24 @@
                         <button type="submit" class="btn btn-sm btn-outline-secondary">
                             {{ 'Remove Admin' if user.is_admin else 'Grant Admin' }}
                         </button>
+                    </form>
+                    <form method="POST" action="{{ url_for('admin.deactivate_user', user_id=user.id) }}" class="d-inline">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <select name="reassign_to" class="form-select form-select-sm d-inline w-auto" aria-label="Reassign open cases to">
+                            <option value="">Unassign open cases</option>
+                            {% for target in reassign_targets %}
+                                <option value="{{ target.id }}">{{ target.username }}</option>
+                            {% endfor %}
+                        </select>
+                        <button type="submit" class="btn btn-sm btn-outline-danger"
+                                onclick="return confirm('Disable this account and reassign its open cases?');">
+                            Disable Account
+                        </button>
+                    </form>
+                {% elif not user.is_active %}
+                    <form method="POST" action="{{ url_for('admin.reactivate_user', user_id=user.id) }}" class="d-inline">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="btn btn-sm btn-outline-success">Reactivate Account</button>
                     </form>
                 {% endif %}
             </div>

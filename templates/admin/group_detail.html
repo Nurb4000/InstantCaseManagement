@@ -70,4 +70,37 @@
         </div>
     </div>
 </div>
+
+{% if reference_counts.cases or reference_counts.rules or reference_counts.ola_events %}
+<div class="alert alert-warning mt-4">
+    <strong>This group is referenced by historical records.</strong>
+    {{ reference_counts.cases }} case(s), {{ reference_counts.rules }} routing rule(s)
+    and {{ reference_counts.ola_events }} OLA event(s) point at it. Deleting it
+    requires choosing a replacement group below; references are moved before the
+    delete so no history is lost.
+</div>
+{% endif %}
+{% if not group.users %}
+<div class="card mt-3">
+    <div class="card-header"><h5>Danger Zone</h5></div>
+    <div class="card-body">
+        <form method="POST" action="{{ url_for('admin.delete_group', group_id=group.id) }}" class="row g-2 align-items-center">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="col-auto">
+                <select name="reassign_group_id" class="form-select form-select-sm"
+                        {{ 'required' if reference_counts.cases or reference_counts.rules or reference_counts.ola_events }}>
+                    <option value="">No replacement group</option>
+                    {% for other in other_groups %}
+                        <option value="{{ other.id }}">{{ other.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-auto">
+                <button type="submit" class="btn btn-sm btn-outline-danger"
+                        onclick="return confirm('Delete this group?');">Delete Group</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endif %}
 {% endblock %}

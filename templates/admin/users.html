@@ -7,6 +7,18 @@
     </a>
 </div>
 
+<ul class="nav nav-pills mb-3">
+    <li class="nav-item">
+        <a class="nav-link {{ 'active' if status == 'all' }}" href="{{ url_for('admin.list_users', status='all') }}">All</a>
+    </li>
+    <li class="nav-item">
+        <a class="nav-link {{ 'active' if status == 'active' }}" href="{{ url_for('admin.list_users', status='active') }}">Active</a>
+    </li>
+    <li class="nav-item">
+        <a class="nav-link {{ 'active' if status == 'disabled' }}" href="{{ url_for('admin.list_users', status='disabled') }}">Disabled</a>
+    </li>
+</ul>
+
 <div class="table-responsive">
     <table class="table table-dark table-hover">
         <thead>
@@ -16,6 +28,7 @@
                 <th>Groups</th>
                 <th>Staff</th>
                 <th>Admin</th>
+                <th>Status</th>
                 <th>Actions</th>
             </tr>
         </thead>
@@ -46,9 +59,16 @@
                     {% endif %}
                 </td>
                 <td>
-                    <div class="d-flex gap-1">
+                    {% if u.is_active %}
+                        <span class="badge bg-success">Active</span>
+                    {% else %}
+                        <span class="badge bg-danger" title="Disabled {{ u.disabled_at or '' }}">Disabled</span>
+                    {% endif %}
+                </td>
+                <td>
+                    <div class="d-flex gap-1 align-items-center flex-wrap">
                         <a href="{{ url_for('admin.view_user', user_id=u.id) }}" class="btn btn-sm btn-outline-primary">Manage Groups</a>
-                        {% if u.id != current_user.id %}
+                        {% if u.id != current_user.id and u.is_active %}
                             <form method="POST" action="{{ url_for('admin.toggle_staff', user_id=u.id) }}" class="d-inline">
                                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                 <button type="submit" class="btn btn-sm btn-outline-{{ 'danger' if u.is_staff else 'success' }}">
@@ -60,6 +80,24 @@
                                 <button type="submit" class="btn btn-sm btn-outline-{{ 'danger' if u.is_admin else 'warning' }}">
                                     {{ 'Revoke Admin' if u.is_admin else 'Make Admin' }}
                                 </button>
+                            </form>
+                            <form method="POST" action="{{ url_for('admin.deactivate_user', user_id=u.id) }}" class="d-inline">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <select name="reassign_to" class="form-select form-select-sm d-inline w-auto" aria-label="Reassign open cases to">
+                                    <option value="">Unassign open cases</option>
+                                    {% for target in reassign_targets if target.id != u.id %}
+                                        <option value="{{ target.id }}">{{ target.username }}</option>
+                                    {% endfor %}
+                                </select>
+                                <button type="submit" class="btn btn-sm btn-outline-danger"
+                                        onclick="return confirm('Disable {{ u.username }}? Their open cases will be reassigned.');">
+                                    Disable
+                                </button>
+                            </form>
+                        {% elif not u.is_active %}
+                            <form method="POST" action="{{ url_for('admin.reactivate_user', user_id=u.id) }}" class="d-inline">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <button type="submit" class="btn btn-sm btn-outline-success">Reactivate</button>
                             </form>
                         {% endif %}
                     </div>

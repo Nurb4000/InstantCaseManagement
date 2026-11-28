@@ -21,6 +21,12 @@ class User(UserMixin, db.Model):
     # query and template on the same policy without a data migration.
     _is_staff = db.Column('is_staff', db.Boolean, default=False)
     is_admin = db.Column(db.Boolean, default=False)
+    # M13: offboarding. Disabled users cannot authenticate and existing
+    # sessions stop resolving to a user; roles are retained so a temporary
+    # deactivation can be undone without rebuilding access.
+    is_active = db.Column(db.Boolean, default=True, nullable=False,
+                          server_default='1', index=True)
+    disabled_at = db.Column(db.DateTime, nullable=True)
     # F3: set by admin password reset; forces the user to choose a new password
     # on next login (we never email a plaintext credential). Cleared once they
     # change their password via /change_password.
