@@ -110,6 +110,9 @@ class CaseState(db.Model):
     name = db.Column(db.String(100), nullable=False, unique=True)
     sort_order = db.Column(db.Integer, default=0)
     hidden = db.Column(db.Boolean, default=False)
+    # H4: moving a case into a state with this flag pauses its SLA clock.
+    pauses_sla = db.Column(db.Boolean, default=False, nullable=False,
+                           server_default='0')
 
     def __repr__(self):
         return f'<CaseState {self.name}>'

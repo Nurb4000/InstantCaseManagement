@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from io import StringIO
 
 from flask import Blueprint, render_template, redirect, url_for, flash, request, Response
@@ -363,11 +363,12 @@ def create_state():
         if existing:
             flash('A state with that name already exists')
             return render_template('admin/state_form.html', form=form, title='Create State')
-        state = CaseState(name=form.name.data, sort_order=form.sort_order.data)
+        state = CaseState(name=form.name.data, sort_order=form.sort_order.data,
+                          pauses_sla=bool(form.pauses_sla.data))
         db.session.add(state)
         db.session.commit()
         log_audit('state_create', target_type='CaseState', target_id=state.id,
-                  details=f'name="{state.name}"')
+                  details=f'name="{state.name}" pauses_sla={state.pauses_sla}')
         flash(f'State "{state.name}" created')
         return redirect(url_for('admin.list_states'))
     return render_template('admin/state_form.html', form=form, title='Create State')
@@ -388,9 +389,11 @@ def edit_state(state_id):
             return render_template('admin/state_form.html', form=form, title='Edit State', state=state)
         state.name = form.name.data
         state.sort_order = form.sort_order.data
+        state.pauses_sla = bool(form.pauses_sla.data)
         db.session.commit()
         log_audit('state_edit', target_type='CaseState', target_id=state.id,
-                  details=f'name="{state.name}" order={state.sort_order}')
+                  details=(f'name="{state.name}" order={state.sort_order} '
+                           f'pauses_sla={state.pauses_sla}'))
         flash('State updated')
         return redirect(url_for('admin.list_states'))
     return render_template('admin/state_form.html', form=form, title='Edit State', state=state)
@@ -649,6 +652,22 @@ def org_settings():
 
 
 
+_AUDIT_FILTER_ARGS = ('action', 'target', 'actor', 'date_from', 'date_to')
+
+
+def _audit_filters():
+    """Non-empty filter values, reused by the view, pagination and export."""
+    return {arg: request.args.get(arg, '').strip() for arg in _AUDIT_FILTER_ARGS
+            if (request.args.get(arg) or '').strip()}
+
+
+def _parse_audit_date(value):
+    try:
+        return datetime.strptime(value, '%Y-%m-%d')
+    except (TypeError, ValueError):
+        return None
+
+
 def _audit_query():
     """M7: one filter builder shared by the audit view and its CSV export."""
     from app.models import AuditLog
@@ -662,6 +681,14 @@ def _audit_query():
         value = (request.args.get(arg) or '').strip()
         if value:
             query = query.filter(column.ilike(f'%{value}%'))
+
+    date_from = _parse_audit_date(request.args.get('date_from'))
+    if date_from:
+        query = query.filter(AuditLog.timestamp >= date_from)
+    date_to = _parse_audit_date(request.args.get('date_to'))
+    if date_to:
+        # Include the whole end day, not just midnight.
+        query = query.filter(AuditLog.timestamp < date_to + timedelta(days=1))
     return query
 
 
@@ -669,15 +696,19 @@ def _audit_query():
 @login_required
 @admin_required
 def list_audit_log():
-    """F2: read-only view of the administrative audit trail."""
+    """F2/M7: read-only, filterable, paginated audit trail."""
     from app.models import AuditLog
 
-    action_filter = (request.args.get('action') or '').strip()
-    target_filter = (request.args.get('target') or '').strip()
-    actor_filter = (request.args.get('actor') or '').strip()
+    filters = _audit_filters()
+    page = max(1, request.args.get('page', 1, type=int) or 1)
+    result = (_audit_query()
+              .order_by(AuditLog.timestamp.desc(), AuditLog.id.desc())
+              .paginate(page=page, per_page=50, error_out=False))
 
-    query = _audit_query().order_by(AuditLog.timestamp.desc()).limit(500)
-    logs = query.all()
+    def page_url(number):
+        params = dict(filters)
+        params['page'] = number
+        return url_for('admin.list_audit_log', **params)
 
     actions = (
         db.session.query(AuditLog.action)
@@ -685,11 +716,17 @@ def list_audit_log():
         .order_by(AuditLog.action.asc())
         .all()
     )
-    action_choices = [a[0] for a in actions]
 
-    return render_template('admin/audit_log.html', logs=logs,
-                           action_filter=action_filter, target_filter=target_filter,
-                           actor_filter=actor_filter, action_choices=action_choices)
+    return render_template(
+        'admin/audit_log.html', logs=result.items, pagination=result,
+        page_url=page_url, filter_args=filters,
+        action_filter=filters.get('action', ''),
+        target_filter=filters.get('target', ''),
+        actor_filter=filters.get('actor', ''),
+        date_from_filter=filters.get('date_from', ''),
+        date_to_filter=filters.get('date_to', ''),
+        action_choices=[a[0] for a in actions],
+    )
 
 
 @admin_bp.route('/audit-log/export')

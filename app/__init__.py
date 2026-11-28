@@ -47,13 +47,36 @@ def _is_flask_db_command():
     return 'db' in sys.argv[1:]
 
 
+def _legacy_schema_drift(inspector):
+    """H8: list tables/columns missing from a legacy DB before stamping head.
+
+    Stamping a genuinely old schema as current would silently skip every later
+    migration, so we only allow the shortcut when the live schema already
+    contains everything the current models declare.
+    """
+    import app.models  # noqa: F401 — registers every model on db.metadata
+
+    problems = []
+    present = set(inspector.get_table_names())
+    for table in db.metadata.sorted_tables:
+        if table.name not in present:
+            problems.append(f'table {table.name}')
+            continue
+        db_columns = {c['name'] for c in inspector.get_columns(table.name)}
+        for column in table.columns:
+            if column.name not in db_columns:
+                problems.append(f'{table.name}.{column.name}')
+    return problems
+
+
 def _initialize_database(app):
-    """Q2: apply schema via Flask-Migrate instead of hand-rolled ALTER TABLE.
+    """Q2/H8: apply schema via Flask-Migrate instead of hand-rolled ALTER TABLE.
 
     - Fresh DB: ``upgrade()`` runs the initial migration and builds every table.
     - Legacy DB (built by the old create_all/ALTER path, no alembic history):
-      ``upgrade()`` hits "table already exists"; we align alembic history to
-      ``head`` so future migrations apply cleanly on the next start.
+      ``upgrade()`` hits "table already exists". We verify the live schema
+      matches the models before stamping ``head``; otherwise startup fails with
+      an explicit list of missing objects so nothing is silently skipped.
     """
     import sqlalchemy as sa
     from sqlalchemy.exc import OperationalError
@@ -66,8 +89,14 @@ def _initialize_database(app):
             upgrade()
         except OperationalError as exc:
             if not has_version_table and 'exists' in str(exc).lower():
-                # Legacy DB: tables already match current schema; align alembic
-                # history to head so future migrations apply on the next start.
+                drift = _legacy_schema_drift(inspector)
+                if drift:
+                    raise RuntimeError(
+                        'Legacy database schema is missing objects that the '
+                        'current migrations add: ' + ', '.join(drift) +
+                        '. Apply the pending Flask-Migrate revisions manually '
+                        'before starting the application.'
+                    ) from exc
                 stamp(revision='head')
             else:
                 raise
@@ -82,17 +111,21 @@ def _seed_initial_data(app):
         db.session.add(OrgSetting(id=1))
         db.session.commit()
 
+    # H4: the third element marks states that pause the SLA clock.
     default_states = [
-        ('New', 0),
-        ('In Progress', 1),
-        ('On Hold', 2),
-        ('Waiting on Customer', 3),
-        ('Waiting on Vendor', 4),
-        ('Waiting on Resolution Approval', 5),
+        ('New', 0, False),
+        ('In Progress', 1, False),
+        ('On Hold', 2, False),
+        ('Waiting on Customer', 3, True),
+        ('Waiting on Vendor', 4, True),
+        ('Waiting on Resolution Approval', 5, True),
     ]
-    for name, order in default_states:
+    for name, order, pauses_sla in default_states:
+        # Migration f0a6d2c4e810 sets the default on existing rows; here we
+        # only seed missing states, so an admin's later choice is preserved.
         if not CaseState.query.filter_by(name=name).first():
-            db.session.add(CaseState(name=name, sort_order=order))
+            db.session.add(CaseState(name=name, sort_order=order,
+                                     pauses_sla=pauses_sla))
 
     default_types = ['Technical', 'Billing', 'Account', 'Feature Request', 'Other']
     for i, name in enumerate(default_types):

@@ -15,6 +15,7 @@
                     <th>Order</th>
                     <th>Name</th>
                     <th>Status</th>
+                    <th>SLA</th>
                     <th>Actions</th>
                 </tr>
             </thead>
@@ -28,6 +29,13 @@
                             <span class="text-muted">Hidden</span>
                         {% else %}
                             <span class="text-success">Active</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        {% if state.pauses_sla %}
+                            <span class="badge badge-warning">Pauses SLA</span>
+                        {% else %}
+                            <span class="text-muted">—</span>
                         {% endif %}
                     </td>
                     <td>

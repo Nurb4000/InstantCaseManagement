@@ -9,7 +9,7 @@ from io import StringIO
 from app import db
 from app.csv_utils import csv_response
 from app.models import Case, Comment, SLAEvent, CaseType, Group
-from app.routes.cases import _date_filter
+from app.routes.cases import _date_filter, _live
 
 reports_bp = Blueprint('reports', __name__, url_prefix='/reports')
 
@@ -162,7 +162,7 @@ def dashboard():
     if granularity not in ('daily', 'weekly', 'monthly'):
         granularity = 'monthly'
 
-    query = _apply_filters(Case.query)
+    query = _apply_filters(_live(Case.query))
     cases = query.order_by(Case.created_date.asc()).all()
 
     data = _report_data(cases, granularity)
@@ -211,7 +211,7 @@ def export():
     if granularity not in ('daily', 'weekly', 'monthly'):
         granularity = 'monthly'
 
-    query = _apply_filters(Case.query)
+    query = _apply_filters(_live(Case.query))
     cases = query.order_by(Case.created_date.asc()).all()
     data = _report_data(cases, granularity)
 

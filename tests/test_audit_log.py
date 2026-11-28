@@ -188,3 +188,68 @@ def test_export_audit_log_csv(staff_client, app):
     text = r.get_data(as_text=True)
     assert 'timestamp,action,actor,target_type,target_id,details' in text
     assert 'user_create' in text
+
+
+# ---------------------------------------------------------------------------
+# M7 — date filters and pagination are shared by the view and export
+# ---------------------------------------------------------------------------
+
+def test_audit_log_is_paginated(staff_client, app):
+    from app import db
+    from app.models import AuditLog
+
+    with app.app_context():
+        db.session.add_all([
+            AuditLog(action='page_action', actor_name='pager', target_type='Case',
+                     details=f'entry-{i:03}', timestamp=datetime(2026, 1, 1))
+            for i in range(120)
+        ])
+        db.session.commit()
+
+    first = staff_client.get('/admin/audit-log').get_data(as_text=True)
+    assert 'Page 1 of' in first
+    assert 'page=2' in first
+    assert 'entry-119' in first
+
+    second = staff_client.get('/admin/audit-log?page=2').get_data(as_text=True)
+    assert 'Page 2 of' in second
+    assert 'entry-119' not in second
+
+
+def test_audit_filters_including_dates_apply_to_view_and_export(staff_client, app):
+    from app import db
+    from app.models import AuditLog
+
+    with app.app_context():
+        db.session.add_all([
+            AuditLog(action='keep_action', actor_name='keeper',
+                     target_type='User', details='in-range',
+                     timestamp=datetime(2026, 1, 5, 12)),
+            AuditLog(action='other_action', actor_name='keeper',
+                     target_type='User', details='wrong-action',
+                     timestamp=datetime(2026, 1, 5, 12)),
+            AuditLog(action='keep_action', actor_name='keeper',
+                     target_type='User', details='out-of-range',
+                     timestamp=datetime(2026, 2, 5, 12)),
+        ])
+        db.session.commit()
+
+    filters = ('?action=keep_action&target=User&actor=keeper'
+               '&date_from=2026-01-01&date_to=2026-01-31')
+    view = staff_client.get('/admin/audit-log' + filters).get_data(as_text=True)
+    assert 'in-range' in view
+    assert 'wrong-action' not in view
+    assert 'out-of-range' not in view
+    assert 'date_from=2026-01-01' in view  # link back to the same dataset
+
+    exported = staff_client.get('/admin/audit-log/export' + filters)
+    text = exported.get_data(as_text=True)
+    assert 'in-range' in text
+    assert 'wrong-action' not in text
+    assert 'out-of-range' not in text
+
+
+def test_invalid_audit_date_is_ignored(staff_client):
+    r = staff_client.get('/admin/audit-log?date_from=not-a-date')
+    assert r.status_code == 200
+    assert staff_client.get('/admin/audit-log/export?date_to=nope').status_code == 200

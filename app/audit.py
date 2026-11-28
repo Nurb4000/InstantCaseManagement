@@ -10,6 +10,19 @@ from app import db
 from app.models import AuditLog
 
 
+class _NamedActor:
+    """Minimal actor stand-in for scheduled/system actions (no User row)."""
+
+    def __init__(self, name):
+        self.id = None
+        self.username = name
+
+
+def system_actor(name):
+    """Return an actor object usable with :func:`log_audit` for automation."""
+    return _NamedActor(name or 'system')
+
+
 def log_audit(action, *, target_type=None, target_id=None, details='', user=None):
     """Record a single administrative action.
 

@@ -179,7 +179,7 @@ def purge_expired_cases(retention_days=None, actor_name=None):
 
     Returns the number of cases purged. A retention of 0 disables purging.
     """
-    from app.audit import log_audit
+    from app.audit import log_audit, system_actor
 
     if retention_days is None:
         retention_days = _retention_days()
@@ -192,15 +192,22 @@ def purge_expired_cases(retention_days=None, actor_name=None):
         Case.deleted_at < cutoff,
     ).all()
 
+    # M7: commit the deletions as one unit, then write audit rows. log_audit()
+    # commits the shared session, so interleaving it with deletes would let an
+    # audit failure roll back only part of the purge.
+    purged = []
     for case in expired:
-        title = case.title
         deleted = (case.deleted_at or datetime.utcnow()).strftime('%Y-%m-%d')
+        purged.append((case.id, case.title, deleted))
         db.session.delete(case)
-        if actor_name:
-            log_audit('case_purge', target_type='Case', target_id=case.id,
-                      details=f'name="{title}" soft-deleted {deleted}')
     db.session.commit()
-    return len(expired)
+
+    actor = system_actor(actor_name)
+    for case_id, title, deleted in purged:
+        log_audit('case_purge', target_type='Case', target_id=case_id,
+                  details=f'name="{title}" soft-deleted {deleted}',
+                  user=actor)
+    return len(purged)
 
 
 @cases_bp.route('/')
@@ -536,23 +543,17 @@ def edit_case(case_id):
 
         db.session.commit()
 
-        # SLA handling
-        waiting_state = CaseState.query.filter_by(name='Waiting on Resolution Approval').first()
-        old_was_waiting = old_state_id and waiting_state and old_state_id == waiting_state.id
-        new_is_waiting = case.state_id and waiting_state and case.state_id == waiting_state.id
-
+        # SLA handling — H4: use the same configurable helper as bulk changes.
         if state_changed:
-            if case.status == 'resolved':
-                stop_sla(case)
-            elif new_is_waiting and not old_was_waiting:
-                pause_sla(case)
-            elif old_was_waiting and not new_is_waiting:
-                resume_sla(case)
+            _apply_state_sla_effect(case, old_state_id)
 
         # Recalculate SLA if case type changed
         if case.case_type != old_type_name:
             recalculate_sla(case, old_type_name=old_type_name)
 
+        log_audit('case_edit', target_type='Case', target_id=case.id,
+                  details=f'title="{case.title}" state_id={case.state_id} '
+                          f'priority={case.priority}')
         flash('Case updated successfully')
         return redirect(url_for('cases.view_case', case_id=case_id))
 
@@ -625,6 +626,8 @@ def add_comment(case_id):
         )
         db.session.add(comment)
         db.session.commit()
+        log_audit('case_comment', target_type='Case', target_id=case.id,
+                  details=f'comment_id={comment.id} by={current_user.username}')
         comment_notify_ok = notify_comment_added(comment, case, current_user)
         flash('Comment added successfully')
         if not comment_notify_ok:
@@ -666,6 +669,8 @@ def assign_case(case_id):
                     db.session.commit()
                     assigned = True
             if assigned:
+                log_audit('case_assign', target_type='Case', target_id=case.id,
+                          details=f'assignee={user.username} by={current_user.username}')
                 notify_ok = notify_user_assignment(case, user)
                 flash('Case assigned successfully')
                 if not notify_ok:
@@ -702,6 +707,8 @@ def resolve_case(case_id):
     case.status = 'resolved'
     db.session.commit()
     stop_sla(case)
+    log_audit('case_resolve', target_type='Case', target_id=case.id,
+              details=f'by={current_user.username} reason="{reason}"')
     resolution_notify_ok = notify_resolution(case, reason, last_comment=last_comment)
     flash('Case resolved successfully')
     if not resolution_notify_ok:
@@ -725,6 +732,8 @@ def take_case(case_id):
     case.assigned_to_id = current_user.id
     stop_ola(case)
     db.session.commit()
+    log_audit('case_take', target_type='Case', target_id=case.id,
+              details=f'by={current_user.username}')
     flash('You have taken ownership of this case')
     return redirect(url_for('cases.view_case', case_id=case_id))
 
@@ -754,6 +763,8 @@ def transfer_case(case_id):
     case.assigned_to_id = None
     db.session.commit()
     restart_ola(case)
+    log_audit('case_transfer', target_type='Case', target_id=case.id,
+              details=f'group="{target_group.name}" by={current_user.username}')
     transfer_notify_ok = notify_group_assignment(case)
     flash(f'Case transferred to {target_group.name}')
     if not transfer_notify_ok:
@@ -790,6 +801,8 @@ def upload_attachment(case_id):
         )
         db.session.add(attachment)
         db.session.commit()
+        log_audit('case_attachment_upload', target_type='Case', target_id=case.id,
+                  details=f'filename="{original_filename}" by={current_user.username}')
         flash('File uploaded successfully')
     return redirect(url_for('cases.view_case', case_id=case_id))
 
@@ -810,6 +823,8 @@ def email_customer(case_id):
     if not to:
         flash('No recipient email available')
         return redirect(url_for('cases.view_case', case_id=case_id))
+    log_audit('case_email', target_type='Case', target_id=case.id,
+              details=f'to={to} subject="{subject}" by={current_user.username}')
     sent = send_email(to, f'[Case #{case.id}] {subject}', body, case_id=case.id)
     if sent:
         flash(f'Email sent to {to}')
@@ -886,19 +901,27 @@ def _preserve_params():
             if request.args.get(k)}
 
 
-def _apply_sla_on_state_change(case, old_state_id):
-    """Mirror edit_case's pause/resume/stop semantics after a bulk state change."""
-    waiting_state = CaseState.query.filter_by(name='Waiting on Resolution Approval').first()
-    if not waiting_state:
-        return
-    old_was_waiting = bool(old_state_id) and old_state_id == waiting_state.id
-    new_is_waiting = bool(case.state_id) and case.state_id == waiting_state.id
+def _apply_state_sla_effect(case, old_state_id):
+    """H4: single source of truth for SLA pause/resume after a state change.
+
+    Any state with ``pauses_sla`` set pauses the clock on entry and resumes it
+    on exit. Resolved cases stop their clock entirely. The actual state name is
+    recorded in the SLA event so the timeline explains why the clock moved.
+    """
     if case.status == 'resolved':
         stop_sla(case)
-    elif new_is_waiting and not old_was_waiting:
-        pause_sla(case)
-    elif old_was_waiting and not new_is_waiting:
-        resume_sla(case)
+        return
+
+    pause_ids = {s.id for s in CaseState.query.filter_by(pauses_sla=True).all()}
+    old_pauses = old_state_id in pause_ids
+    new_pauses = case.state_id in pause_ids
+
+    if new_pauses and not old_pauses:
+        state = CaseState.query.get(case.state_id)
+        pause_sla(case, reason=state.name if state else None)
+    elif old_pauses and not new_pauses:
+        state = CaseState.query.get(old_state_id) if old_state_id else None
+        resume_sla(case, reason=f'left "{state.name}"' if state else None)
 
 
 @cases_bp.route('/bulk-action', methods=['POST'])
@@ -949,7 +972,7 @@ def bulk_action():
                 content=f'Bulk state change ({reason})',
                 user_id=current_user.id, case_id=case.id))
             db.session.commit()
-            _apply_sla_on_state_change(case, old_state_id)
+            _apply_state_sla_effect(case, old_state_id)
             log_audit('case_bulk_state', target_type='Case', target_id=case.id,
                       details=f'state_id={new_state_id} by={current_user.username}')
             counts['applied'] += 1

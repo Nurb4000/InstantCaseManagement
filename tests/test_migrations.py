@@ -25,11 +25,12 @@ def test_migrations_match_models(app):
         from app.models import (  # noqa: F401  (import for side-effect registration)
             Case, User, Group, OrgSetting, CaseState, CaseType, CaseCategory,
             Attachment, Comment, EmailLog, SLAEvent, OLAEvent, AuditLog,
-            LoginAttempt, KnowledgeArticle,
+            LoginAttempt, KnowledgeArticle, Notification,
         )
         models = [Case, User, Group, OrgSetting, CaseState, CaseType,
                   CaseCategory, Attachment, Comment, EmailLog, SLAEvent,
-                  OLAEvent, AuditLog, LoginAttempt, KnowledgeArticle]
+                  OLAEvent, AuditLog, LoginAttempt, KnowledgeArticle,
+                  Notification]
 
         problems = []
         for model in models:
@@ -64,4 +65,41 @@ def test_migrations_match_models(app):
                            for dcols, u in db_indexes):
                     problems.append(f'{name}.{idx.name or cols}: index missing in DB')
 
+            # M25: declared foreign keys must survive the migration chain too.
+            db_fks = {(tuple(fk['constrained_columns']), fk['referred_table'])
+                      for fk in insp.get_foreign_keys(name)}
+            for fk in model.__table__.foreign_keys:
+                key = ((fk.parent.name,), fk.column.table.name)
+                if key not in db_fks:
+                    problems.append(f'{name}.{fk.parent.name}: FK to '
+                                    f'{fk.column.table.name} missing in DB')
+
         assert not problems, 'Schema/migration drift:\n' + '\n'.join(problems)
+
+
+def test_every_migration_has_downgrade():
+    """M25: every migration must be reversible, even if we rarely use it."""
+    from pathlib import Path
+
+    versions = Path(__file__).resolve().parents[1] / 'migrations' / 'versions'
+    paths = list(versions.glob('*.py'))
+    assert paths
+    for path in paths:
+        assert 'def downgrade(' in path.read_text(), path.name
+
+
+def test_migrations_downgrade_and_upgrade_roundtrip(monkeypatch, tmp_path):
+    """M25: downgrading to base and upgrading again must rebuild the schema."""
+    from app import create_app, db
+    from flask_migrate import downgrade, upgrade
+
+    monkeypatch.setenv('DATABASE_URL', f'sqlite:///{tmp_path}/roundtrip.db')
+    monkeypatch.setenv('SECRET_KEY', 'c' * 40)
+    monkeypatch.setenv('ADMIN_CREATE', 'false')
+    app = create_app(testing=True)
+    with app.app_context():
+        downgrade(revision='base')
+        assert 'case' not in sa.inspect(db.engine).get_table_names()
+        upgrade()
+        tables = set(sa.inspect(db.engine).get_table_names())
+        assert {'case', 'user', 'audit_log', 'notification'} <= tables

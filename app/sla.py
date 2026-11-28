@@ -191,13 +191,15 @@ def stop_sla(case):
     db.session.commit()
 
 
-def pause_sla(case):
+def pause_sla(case, reason=None):
+    """Pause the SLA clock. ``reason`` names the state that caused the pause."""
     if case.sla_started_at is None or case.sla_paused_at is not None:
         return
     case.sla_paused_at = datetime.utcnow()
     db.session.commit()
-    _log_sla_event(case, 'sla_paused',
-                   details=f'SLA paused at state change to "Waiting on Resolution Approval"')
+    detail = (f'SLA paused at state change to "{reason}"' if reason
+              else 'SLA paused')
+    _log_sla_event(case, 'sla_paused', details=detail)
     return True
 
 

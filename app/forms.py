@@ -150,6 +150,7 @@ class AdminPasswordResetForm(FlaskForm):
 class CaseStateForm(FlaskForm):
     name = StringField('State Name', validators=[DataRequired(), Length(max=100)])
     sort_order = SelectField('Sort Order', coerce=int, choices=[(i, str(i)) for i in range(1, 21)])
+    pauses_sla = BooleanField('Pause SLA clock while in this state')
 
 
 class CaseTypeForm(FlaskForm):

@@ -156,7 +156,27 @@ def test_registration_enabled_by_default(app, client, monkeypatch):
 # Q2 — Flask-Migrate schema bootstrap
 # ---------------------------------------------------------------------------
 
-HEAD_REVISION = 'c9f1a2b7d4e6'  # add knowledge_article for F11 knowledge base; keep in sync with migrations/versions/
+def _head_revision():
+    """M25: derive the alembic head from the files instead of hard-coding it."""
+    import re
+    from pathlib import Path
+
+    versions = Path(__file__).resolve().parents[1] / 'migrations' / 'versions'
+    revisions, parents = set(), set()
+    for path in versions.glob('*.py'):
+        text = path.read_text()
+        rev = re.search(r"^revision\s*=\s*['\"]([^'\"]+)", text, re.M)
+        down = re.search(r"^down_revision\s*=\s*['\"]([^'\"]+)", text, re.M)
+        if rev:
+            revisions.add(rev.group(1))
+        if down:
+            parents.add(down.group(1))
+    heads = revisions - parents
+    assert len(heads) == 1, f'expected a single migration head, got {heads}'
+    return heads.pop()
+
+
+HEAD_REVISION = _head_revision()
 
 
 def test_create_app_migrates_fresh_db(monkeypatch, tmp_path):
@@ -176,7 +196,7 @@ def test_create_app_migrates_fresh_db(monkeypatch, tmp_path):
         ).scalar()
         assert version == HEAD_REVISION
         for name in ('user', 'case', 'group', 'org_setting', 'login_attempt',
-                     'attachment', 'knowledge_article'):
+                     'attachment', 'knowledge_article', 'notification'):
             assert name in tables, f'missing table {name}'
 
 

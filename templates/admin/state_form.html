@@ -23,6 +23,11 @@
                             <div class="invalid-feedback d-block">{{ error }}</div>
                         {% endfor %}
                     </div>
+                    <div class="form-check mb-3">
+                        {{ form.pauses_sla(class="form-check-input") }}
+                        {{ form.pauses_sla.label(class="form-check-label") }}
+                        <div class="form-text">Cases moving into this state will have their SLA clock paused until they leave it.</div>
+                    </div>
                     <div class="d-flex gap-2">
                         <button type="submit" class="btn btn-primary">{{ 'Save' if state else 'Create' }}</button>
                         <a href="{{ url_for('admin.list_states') }}" class="btn btn-secondary">Cancel</a>
