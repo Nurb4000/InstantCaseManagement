@@ -475,6 +475,9 @@ class Comment(db.Model):
     # M11: internal notes are visible only to staff and never emailed to the
     # submitter, used for KB drafting, or counted as a first customer response.
     is_internal = db.Column(db.Boolean, default=False, nullable=False)
+    # M6: automated workflow comments must not count as a customer's first
+    # response in reporting.
+    is_system = db.Column(db.Boolean, default=False, nullable=False)
     created_date = db.Column(db.DateTime, default=datetime.utcnow)
     user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
     case_id = db.Column(db.Integer, db.ForeignKey('case.id'), nullable=False)

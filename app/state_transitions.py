@@ -107,7 +107,8 @@ def apply_state_change(case, new_state_id, actor, reason='', *,
     actor_id = getattr(actor, 'id', None)
     actor_name = getattr(actor, 'username', 'system')
     if actor_id is not None:  # Comment.user_id is NOT NULL; system actors skip it.
-        db.session.add(Comment(content=detail, user_id=actor_id, case_id=case.id))
+        db.session.add(Comment(content=detail, user_id=actor_id, case_id=case.id,
+                               is_system=True))
     db.session.commit()
 
     log_audit(audit_action, target_type='Case', target_id=case.id,

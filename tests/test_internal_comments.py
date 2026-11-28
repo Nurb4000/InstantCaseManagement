@@ -84,7 +84,9 @@ def test_internal_notes_are_excluded_from_kb_and_first_response(staff_client, ap
 
     uid = _user_id(app, 'staffadmin')
     case_id = _case(app, uid, _group_id(app))
-    now = datetime.utcnow()
+    # M6: first-response metrics use business hours, so anchor the fixture
+    # inside a weekday business window instead of "now" (which may be a weekend).
+    now = datetime(2026, 3, 2, 14, 0, 0)  # Monday
     with app.app_context():
         case = Case.query.get(case_id)
         case.created_date = now - timedelta(hours=5)
@@ -104,4 +106,6 @@ def test_internal_notes_are_excluded_from_kb_and_first_response(staff_client, ap
 
         times = _first_response_times([case])
         assert len(times) == 1
-        assert abs(times[0] - 2.0) < 0.01  # public comment, not the internal one
+        # Public comment at 11:00, created at 09:00: 2 business hours.
+        # The internal note at 10:00 must not count as the first response.
+        assert abs(times[0] - 2.0) < 0.01

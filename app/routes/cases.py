@@ -49,6 +49,14 @@ def _search_filter(query, q, field='all'):
     """
     if not q:
         return query
+    # M6: report drill-downs use stable sentinel labels for missing relations.
+    if q == '(unassigned)' and field in ('group', 'assigned_to'):
+        column = Case.assignment_group_id if field == 'group' else Case.assigned_to_id
+        return query.filter(column.is_(None))
+    if q == '(none)' and field == 'type':
+        return query.filter(db.or_(Case.case_type.is_(None), Case.case_type == ''))
+    if q == '(none)' and field == 'state':
+        return query.filter(Case.state_id.is_(None))
     like = f'%{q}%'
     Submitter = db.aliased(User)
     Assignee = db.aliased(User)
@@ -389,6 +397,12 @@ def all_cases():
         query = query.filter(Case.status != 'resolved')
     query = _date_filter(_search_filter(query, q, field), date_from, date_to)
     cases = query.order_by(Case.created_date.desc()).all()
+    # M6: report drill-down for an SLA bucket (breached/at risk/on track/met).
+    sla_bucket = request.args.get('sla_bucket', '')
+    if sla_bucket:
+        from app.routes.reports import _breached_case_ids, _sla_bucket_name
+        breach_ids = _breached_case_ids({c.id for c in cases})
+        cases = [c for c in cases if _sla_bucket_name(c, breach_ids) == sla_bucket]
     # F4: triage view surfaces highest priority first; stable sort keeps the
     # recency ordering within each priority level.
     cases.sort(key=lambda c: c.priority_sort_key())
@@ -945,6 +959,7 @@ def _perform_reopen(case, reason, actor):
         content=f'Case reopened: {reason}',
         user_id=actor.id,
         case_id=case.id,
+        is_system=True,
     ))
     db.session.commit()
 
@@ -1371,7 +1386,8 @@ def bulk_action():
                 counts['condition_failed'] += 1
                 continue
             last_comment = Comment.query.filter_by(case_id=case.id).order_by(Comment.created_date.desc()).first()
-            db.session.add(Comment(content=f'Case resolved: {reason}', user_id=current_user.id, case_id=case.id))
+            db.session.add(Comment(content=f'Case resolved: {reason}', user_id=current_user.id,
+                                   case_id=case.id, is_system=True))
             case.resolved_date = datetime.utcnow()
             case.status = 'resolved'
             db.session.commit()
@@ -1409,7 +1425,7 @@ def bulk_action():
             case.priority = priority
             db.session.add(Comment(
                 content=f'Bulk priority change to {priority} ({reason})',
-                user_id=current_user.id, case_id=case.id))
+                user_id=current_user.id, case_id=case.id, is_system=True))
             db.session.commit()
             log_audit('case_bulk_priority', target_type='Case', target_id=case.id,
                       details=f'priority={priority} by={current_user.username}')
@@ -1436,7 +1452,7 @@ def bulk_action():
             case.assigned_to_id = None
             db.session.add(Comment(
                 content=f'Bulk transfer to {target_group.name} ({reason})',
-                user_id=current_user.id, case_id=case.id))
+                user_id=current_user.id, case_id=case.id, is_system=True))
             db.session.commit()
             restart_ola(case)
             if not notify_group_assignment(case, event_type='transferred'):
@@ -1460,7 +1476,7 @@ def bulk_action():
             case.assigned_to_id = None
             db.session.add(Comment(
                 content=f'Bulk unassign ({reason})',
-                user_id=current_user.id, case_id=case.id))
+                user_id=current_user.id, case_id=case.id, is_system=True))
             db.session.commit()
             start_ola(case)
             log_audit('case_bulk_unassign', target_type='Case', target_id=case.id,

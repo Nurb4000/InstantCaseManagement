@@ -13,25 +13,55 @@
         <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
             <h2 class="mb-0">Reports</h2>
             <form method="GET" class="d-flex gap-2 align-items-center flex-wrap">
-                <input type="date" name="date_from" class="form-control form-control-sm" style="width: auto;" value="{{ date_from or '' }}" title="From date">
-                <input type="date" name="date_to" class="form-control form-control-sm" style="width: auto;" value="{{ date_to or '' }}" title="To date">
+                <input type="date" name="date_from" class="form-control form-control-sm" style="width: auto;" value="{{ args.date_from }}" title="From date">
+                <input type="date" name="date_to" class="form-control form-control-sm" style="width: auto;" value="{{ args.date_to }}" title="To date">
                 <select name="granularity" class="form-select form-select-sm" style="width: auto;">
                     <option value="daily" {{ 'selected' if granularity == 'daily' }}>Daily</option>
                     <option value="weekly" {{ 'selected' if granularity == 'weekly' }}>Weekly</option>
                     <option value="monthly" {{ 'selected' if granularity == 'monthly' }}>Monthly</option>
                 </select>
+                <select name="group_id" class="form-select form-select-sm" style="width: auto;" title="Group">
+                    <option value="">All groups</option>
+                    {% for group in groups %}<option value="{{ group.id }}" {{ 'selected' if args.group_id == group.id|string }}>{{ group.name }}</option>{% endfor %}
+                </select>
+                <select name="assignee_id" class="form-select form-select-sm" style="width: auto;" title="Assignee">
+                    <option value="">All assignees</option>
+                    <option value="unassigned" {{ 'selected' if args.assignee_id == 'unassigned' }}>Unassigned</option>
+                    {% for agent in agents %}<option value="{{ agent.id }}" {{ 'selected' if args.assignee_id == agent.id|string }}>{{ agent.username }}</option>{% endfor %}
+                </select>
+                <select name="case_type" class="form-select form-select-sm" style="width: auto;" title="Type">
+                    <option value="">All types</option>
+                    {% for name in types %}<option value="{{ name }}" {{ 'selected' if args.case_type == name }}>{{ name }}</option>{% endfor %}
+                </select>
+                <select name="priority" class="form-select form-select-sm" style="width: auto;" title="Priority">
+                    <option value="">All priorities</option>
+                    {% for p in priorities %}<option value="{{ p }}" {{ 'selected' if args.priority == p }}>{{ p }}</option>{% endfor %}
+                </select>
+                <select name="status" class="form-select form-select-sm" style="width: auto;" title="Status">
+                    <option value="">All statuses</option>
+                    {% for s in ['open', 'in progress', 'resolved'] %}<option value="{{ s }}" {{ 'selected' if args.status == s }}>{{ s }}</option>{% endfor %}
+                </select>
+                <select name="sla_status" class="form-select form-select-sm" style="width: auto;" title="SLA bucket">
+                    <option value="">All SLA states</option>
+                    {% for s in ['breached', 'at risk', 'on track', 'met', 'no target'] %}<option value="{{ s }}" {{ 'selected' if args.sla_status == s }}>{{ s }}</option>{% endfor %}
+                </select>
+                <div class="form-check form-check-inline">
+                    <input class="form-check-input" type="checkbox" name="include_deleted" value="1" id="include_deleted" {{ 'checked' if args.include_deleted == '1' }}>
+                    <label class="form-check-label small" for="include_deleted">Include deleted</label>
+                </div>
                 <button type="submit" class="btn btn-sm btn-outline-primary"><i class="fas fa-search"></i> Filter</button>
-                <a href="{{ url_for('reports.export', date_from=date_from, date_to=date_to, granularity=granularity) }}" class="btn btn-sm btn-outline-secondary"><i class="fas fa-download"></i> Export CSV</a>
-                {% if date_from or date_to or granularity != 'monthly' %}<a href="{{ url_for('reports.dashboard') }}" class="btn btn-sm btn-outline-secondary">Clear</a>{% endif %}
+                <a href="{{ url_for('reports.export', **export_args) }}" class="btn btn-sm btn-outline-secondary"><i class="fas fa-download"></i> Export CSV</a>
+                {% if export_args %}<a href="{{ url_for('reports.dashboard') }}" class="btn btn-sm btn-outline-secondary">Clear</a>{% endif %}
             </form>
         </div>
+        <p class="text-muted small">Every breakdown row links to the matching cases. The CSV export includes the active filters and one row per case so numbers can be reconciled later.</p>
 
         <div class="row mb-4">
             <div class="col-md-4 mb-3">
                 <div class="card">
                     <div class="card-body">
                         <h5 class="card-title">Total Cases</h5>
-                        <p class="card-text display-6">{{ data.total }}</p>
+                        <p class="card-text display-6"><a href="{{ url_for('cases.all_cases', resolved='1') }}">{{ data.total }}</a></p>
                     </div>
                 </div>
             </div>
@@ -62,6 +92,7 @@
                             {% if data.compliance_rate is not none %}{{ '%.0f'|format(data.compliance_rate) }}%{% else %}N/A{% endif %}
                         </p>
                         <p class="text-muted mb-0">{{ data.compliant_ok }} compliant / {{ data.compliant_total }} with target · {{ data.breached_count }} breached</p>
+                        <p class="text-muted mb-0">{{ data.open_breached_count }} open breach(es) · {{ data.at_risk_count }} at risk</p>
                     </div>
                 </div>
             </div>
@@ -70,7 +101,8 @@
                     <div class="card-body">
                         <h6 class="card-title text-muted">Avg First Response</h6>
                         <p class="card-text display-6">{% if data.avg_response is not none %}{{ data.avg_response | format_hours }}{% else %}N/A{% endif %}</p>
-                        <p class="text-muted mb-0">from creation to first comment</p>
+                        <p class="text-muted mb-0">business hours to first customer reply</p>
+                        <p class="text-muted mb-0">median {{ data.median_response | format_hours }} · p90 {{ data.p90_response | format_hours }}</p>
                     </div>
                 </div>
             </div>
@@ -79,7 +111,8 @@
                     <div class="card-body">
                         <h6 class="card-title text-muted">Avg Resolution Time</h6>
                         <p class="card-text display-6">{% if data.avg_resolve is not none %}{{ data.avg_resolve | format_hours }}{% else %}N/A{% endif %}</p>
-                        <p class="text-muted mb-0">creation to resolution</p>
+                        <p class="text-muted mb-0">business hours creation → resolution</p>
+                        <p class="text-muted mb-0">median {{ data.median_resolve | format_hours }} · p90 {{ data.p90_resolve | format_hours }}</p>
                     </div>
                 </div>
             </div>
@@ -125,7 +158,7 @@
                             <tbody>
                             {% for row in by_status %}
                             <tr>
-                                <td>{{ row.label }}</td>
+                                <td><a href="{{ row.url }}">{{ row.label }}</a></td>
                                 <td style="width:40%; background:#3c4043; border-radius:4px;">
                                     <div style="width: {{ row.pct }}%; background:#ff9800; height:16px; border-radius:4px;"></div>
                                 </td>
@@ -152,7 +185,7 @@
                             <thead><tr><th>Group</th><th>Cases</th></tr></thead>
                             <tbody>
                             {% for row in by_group %}
-                            <tr><td>{{ row.label }}</td><td class="text-right">{{ row.count }}</td></tr>
+                            <tr><td><a href="{{ row.url }}">{{ row.label }}</a></td><td class="text-right">{{ row.count }}</td></tr>
                             {% endfor %}
                             </tbody>
                         </table>
@@ -171,7 +204,48 @@
                             <thead><tr><th>Type</th><th>Cases</th></tr></thead>
                             <tbody>
                             {% for row in by_type %}
-                            <tr><td>{{ row.label }}</td><td class="text-right">{{ row.count }}</td></tr>
+                            <tr><td><a href="{{ row.url }}">{{ row.label }}</a></td><td class="text-right">{{ row.count }}</td></tr>
+                            {% endfor %}
+                            </tbody>
+                        </table>
+                        {% else %}
+                        <p class="text-muted text-center py-3">No data</p>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="row">
+            <div class="col-lg-6 mb-4">
+                <div class="card">
+                    <div class="card-header">Resolved Cases by Agent</div>
+                    <div class="card-body">
+                        {% if by_agent %}
+                        <table class="table table-dark table-hover sortable">
+                            <thead><tr><th>Agent</th><th>Resolved</th></tr></thead>
+                            <tbody>
+                            {% for row in by_agent %}
+                            <tr><td><a href="{{ row.url }}">{{ row.label }}</a></td><td class="text-right">{{ row.count }}</td></tr>
+                            {% endfor %}
+                            </tbody>
+                        </table>
+                        {% else %}
+                        <p class="text-muted text-center py-3">No resolved-and-assigned cases</p>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+            <div class="col-lg-6 mb-4">
+                <div class="card">
+                    <div class="card-header">SLA Buckets (open + resolved)</div>
+                    <div class="card-body">
+                        {% if by_sla %}
+                        <table class="table table-dark table-hover sortable">
+                            <thead><tr><th>Bucket</th><th>Cases</th></tr></thead>
+                            <tbody>
+                            {% for row in by_sla %}
+                            <tr><td><a href="{{ row.url }}">{{ row.label }}</a></td><td class="text-right">{{ row.count }}</td></tr>
                             {% endfor %}
                             </tbody>
                         </table>
@@ -184,19 +258,20 @@
         </div>
 
         <div class="card mb-4">
-            <div class="card-header">Resolved Cases by Agent</div>
+            <div class="card-header">Resolution Time by Group / Agent (business hours)</div>
             <div class="card-body">
-                {% if by_agent %}
+                {% if data.timing %}
                 <table class="table table-dark table-hover sortable">
-                    <thead><tr><th>Agent</th><th>Resolved</th></tr></thead>
+                    <thead><tr><th>Dimension</th><th>Label</th><th>Cases</th><th>Median</th><th>p90</th></tr></thead>
                     <tbody>
-                    {% for row in by_agent %}
-                    <tr><td>{{ row.label }}</td><td class="text-right">{{ row.count }}</td></tr>
+                    {% for row in data.timing %}
+                    <tr><td>{{ row.dimension }}</td><td>{{ row.label }}</td><td>{{ row.count }}</td>
+                        <td>{{ row.median | format_hours }}</td><td>{{ row.p90 | format_hours }}</td></tr>
                     {% endfor %}
                     </tbody>
                 </table>
                 {% else %}
-                <p class="text-muted text-center py-3">No resolved-and-assigned cases</p>
+                <p class="text-muted text-center py-3">No resolved cases</p>
                 {% endif %}
             </div>
         </div>
