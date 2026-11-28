@@ -1,59 +1,98 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-4">
-    <h2>Manage States</h2>
-    <a href="{{ url_for('admin.create_state') }}" class="btn btn-primary">
-        <i class="fas fa-plus"></i> New State
+    <h2>User: {{ user.username }}</h2>
+    <a href="{{ url_for('admin.list_users') }}" class="btn btn-outline-secondary">
+        <i class="fas fa-arrow-left"></i> All Users
     </a>
 </div>
 
-{% if states %}
-    <div class="table-responsive">
-        <table class="table table-dark table-hover">
-            <thead>
-                <tr>
-                    <th>Order</th>
-                    <th>Name</th>
-                    <th>Status</th>
-                    <th>Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for state in states %}
-                <tr>
-                    <td>{{ state.sort_order }}</td>
-                    <td>{{ state.name }}</td>
-                    <td>
-                        {% if state.hidden %}
-                            <span class="text-muted">Hidden</span>
+<div class="row">
+    <div class="col-md-6">
+        <div class="card mb-3">
+            <div class="card-header">Profile</div>
+            <div class="card-body">
+                <dl class="row mb-0">
+                    <dt class="col-sm-4">Username</dt><dd class="col-sm-8">{{ user.username }}</dd>
+                    <dt class="col-sm-4">Email</dt><dd class="col-sm-8">{{ user.email }}</dd>
+                    <dt class="col-sm-4">Roles</dt>
+                    <dd class="col-sm-8">
+                        {% if user.is_staff %}<span class="badge badge-info">Staff</span>{% endif %}
+                        {% if user.is_admin %}<span class="badge badge-primary">Admin</span>{% endif %}
+                        {% if not user.is_staff and not user.is_admin %}<span class="text-muted">End user</span>{% endif %}
+                    </dd>
+                    <dt class="col-sm-4">Two-factor</dt>
+                    <dd class="col-sm-8">{{ 'Enabled' if user.totp_secret else 'Not enabled' }}</dd>
+                    <dt class="col-sm-4">Password</dt>
+                    <dd class="col-sm-8">
+                        {% if user.force_password_reset %}
+                            <span class="badge badge-warning">Change required at next login</span>
                         {% else %}
-                            <span class="text-success">Active</span>
+                            <span class="text-muted">Set</span>
                         {% endif %}
-                    </td>
-                    <td>
-                        <a href="{{ url_for('admin.edit_state', state_id=state.id) }}" class="btn btn-sm btn-outline-secondary">Edit</a>
-                        <form method="POST" action="{{ url_for('admin.toggle_state', state_id=state.id) }}" class="d-inline">
-                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                            <button type="submit" class="btn btn-sm btn-outline-{{ 'success' if state.hidden else 'warning' }}">
-                                {{ 'Show' if state.hidden else 'Hide' }}
-                            </button>
-                        </form>
-                        <form method="POST" action="{{ url_for('admin.delete_state', state_id=state.id) }}" class="d-inline"
-                              onsubmit="return confirm('Delete state &#39;{{ state.name }}&#39;?')">
-                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                            <button type="submit" class="btn btn-sm btn-outline-danger">Delete</button>
-                        </form>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
+                    </dd>
+                    <dt class="col-sm-4">Cases</dt>
+                    <dd class="col-sm-8">{{ user.cases|length }} submitted / {{ user.assigned_cases|length }} assigned</dd>
+                </dl>
+            </div>
+            <div class="card-footer d-flex flex-wrap gap-2">
+                <a href="{{ url_for('admin.edit_user', user_id=user.id) }}" class="btn btn-sm btn-primary">Edit User</a>
+                <a href="{{ url_for('admin.reset_password', user_id=user.id) }}" class="btn btn-sm btn-outline-warning">Reset Password</a>
+                {% if user.id != current_user.id %}
+                    <form method="POST" action="{{ url_for('admin.toggle_staff', user_id=user.id) }}" class="d-inline">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="btn btn-sm btn-outline-secondary">
+                            {{ 'Remove Staff' if user.is_staff else 'Grant Staff' }}
+                        </button>
+                    </form>
+                    <form method="POST" action="{{ url_for('admin.toggle_admin', user_id=user.id) }}" class="d-inline">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="btn btn-sm btn-outline-secondary">
+                            {{ 'Remove Admin' if user.is_admin else 'Grant Admin' }}
+                        </button>
+                    </form>
+                {% endif %}
+            </div>
+        </div>
     </div>
-{% else %}
-    <div class="text-center py-5">
-        <i class="fas fa-tag fa-3x mb-3 text-muted"></i>
-        <h4>No states yet</h4>
-        <a href="{{ url_for('admin.create_state') }}" class="btn btn-primary">Create Your First State</a>
+
+    <div class="col-md-6">
+        <div class="card">
+            <div class="card-header">Group Memberships</div>
+            <div class="card-body p-0">
+                {% if user.groups %}
+                    <ul class="list-group list-group-flush">
+                        {% for group in user.groups %}
+                        <li class="list-group-item d-flex justify-content-between align-items-center">
+                            <a href="{{ url_for('admin.view_group', group_id=group.id) }}">{{ group.name }}</a>
+                            <form method="POST" action="{{ url_for('admin.remove_group_from_user', user_id=user.id, group_id=group.id) }}" class="d-inline">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <button type="submit" class="btn btn-sm btn-outline-danger">Remove</button>
+                            </form>
+                        </li>
+                        {% endfor %}
+                    </ul>
+                {% else %}
+                    <p class="text-muted p-3 mb-0">This user is not a member of any group.</p>
+                {% endif %}
+            </div>
+            <div class="card-footer">
+                <form method="POST" action="{{ url_for('admin.add_group_to_user', user_id=user.id) }}" class="row g-2 align-items-center">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <div class="col-auto">
+                        <select name="group_id" class="form-select form-select-sm" required>
+                            <option value="">Select a group…</option>
+                            {% for group in all_groups %}
+                            <option value="{{ group.id }}">{{ group.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-auto">
+                        <button type="submit" class="btn btn-sm btn-primary">Add Group</button>
+                    </div>
+                </form>
+            </div>
+        </div>
     </div>
-{% endif %}
+</div>
 {% endblock %}

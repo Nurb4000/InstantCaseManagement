@@ -186,14 +186,19 @@ def create_app(testing=False):
     # F3: force users whose admin-reset password hasn't been changed yet to set a
     # new one before they can use the app. Registered at app scope so it applies
     # to every route (not just auth's), but skips the change-password page itself
-    # and static assets to avoid a redirect loop.
+    # and static assets to avoid a redirect loop. Logout and 2FA settings are
+    # also allowed so a user is never trapped in an account on a shared machine.
+    _FORCED_RESET_ALLOWED_ENDPOINTS = {
+        'auth.change_password', 'auth.logout', 'auth.two_factor_settings',
+    }
+
     @app.before_request
     def _enforce_forced_password_reset():
         from flask import request, redirect, url_for
         from flask_login import current_user
         if (current_user.is_authenticated
                 and getattr(current_user, 'force_password_reset', False)
-                and request.endpoint != 'auth.change_password'
+                and request.endpoint not in _FORCED_RESET_ALLOWED_ENDPOINTS
                 and not request.path.startswith('/static')):
             return redirect(url_for('auth.change_password'))
 

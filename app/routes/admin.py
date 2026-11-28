@@ -300,10 +300,17 @@ def create_user():
     return render_template('admin/create_user.html', form=form)
 
 
+@admin_bp.route('/users/<int:user_id>/groups/add', methods=['POST'])
 @admin_bp.route('/users/<int:user_id>/groups/<int:group_id>/add', methods=['POST'])
 @login_required
 @admin_required
-def add_group_to_user(user_id, group_id):
+def add_group_to_user(user_id, group_id=None):
+    """Add a group from the user detail page (form) or a direct URL."""
+    if group_id is None:
+        group_id = request.form.get('group_id', type=int)
+    if not group_id:
+        flash('Select a group to add')
+        return redirect(url_for('admin.view_user', user_id=user_id))
     user = User.query.get_or_404(user_id)
     group = Group.query.get_or_404(group_id)
     if group not in user.groups:

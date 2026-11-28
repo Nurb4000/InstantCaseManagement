@@ -212,7 +212,7 @@
                         </li>
                         {% if current_user.is_staff and unassigned_case_count %}
                         <li class="nav-item">
-                            <a class="nav-link" href="{{ url_for('cases.dashboard') }}">
+                            <a class="nav-link" href="{{ url_for('cases.dashboard', _anchor='unassigned') }}">
                                 Unassigned
                                 <span class="badge badge-danger">{{ unassigned_case_count }}</span>
                             </a>
@@ -275,6 +275,7 @@
                                     <li><a class="dropdown-item" href="{{ url_for('cases.list_deleted_cases') }}">Deleted Cases</a></li>
                                     <li><hr class="dropdown-divider"></li>
                                     <li><a class="dropdown-item" href="{{ url_for('admin.list_audit_log') }}">Audit Log</a></li>
+                                    <li><a class="dropdown-item" href="{{ url_for('admin.org_settings') }}">Organization Settings</a></li>
                                 </ul>
                             </li>
                         {% endif %}

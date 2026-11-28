@@ -6,6 +6,7 @@
             <div class="card-header d-flex justify-content-between align-items-center">
                 <h5 class="mb-0">Notifications</h5>
                 <form method="POST" action="{{ url_for('cases.notifications_read_all') }}" class="d-inline">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <button type="submit" class="btn btn-sm btn-outline-secondary">Mark all as read</button>
                 </form>
             </div>
@@ -24,6 +25,7 @@
                         </div>
                         {% if not n.is_read %}
                         <form method="POST" action="{{ url_for('cases.notification_read', notif_id=n.id) }}" class="d-inline">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                             <button type="submit" class="btn btn-sm btn-outline-secondary" title="Mark as read">Read</button>
                         </form>
                         {% endif %}

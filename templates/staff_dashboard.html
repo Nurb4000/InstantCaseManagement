@@ -126,7 +126,7 @@
                 <p>You don't have any cases assigned to you right now.</p>
             </div>
         {% endif %}
-        <h3 class="mt-5">Unassigned Cases in Your Groups <a href="{{ url_for('cases.export_unassigned', q=q, field=field, date_from=date_from, date_to=date_to) }}" class="btn btn-sm btn-outline-secondary" title="Export CSV"><i class="fas fa-download"></i></a></h3>
+        <h3 class="mt-5" id="unassigned">Unassigned Cases in Your Groups <a href="{{ url_for('cases.export_unassigned', q=q, field=field, date_from=date_from, date_to=date_to) }}" class="btn btn-sm btn-outline-secondary" title="Export CSV"><i class="fas fa-download"></i></a></h3>
         {% if unassigned_cases %}
             <div class="table-responsive">
                 <table class="table table-dark table-hover sortable">
