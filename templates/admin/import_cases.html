@@ -28,7 +28,7 @@
             <div class="card-header">Expected format</div>
             <div class="card-body">
                 <p class="text-muted mb-2">Required columns: <strong>Title</strong>, <strong>Description</strong>.</p>
-                <p class="text-muted mb-2">Optional columns: Submitted By, Submitted For, Submitted For Email, Type, Category, Group, State, Assigned To, Status, Priority, Created, Resolved, SLA Status, SLA Remaining (h), SLA Paused (s), OLA Status, OLA Remaining (h). `Submitted For` remains a display name; `Submitted For Email` is the validated customer notification address. IDs are ignored on import.</p>
+                <p class="text-muted mb-2">Optional columns: Submitted By, Submitted For, Submitted For Email, Type, Category, Group, State, Assigned To, Status, Priority, Created, Resolved, SLA Status, SLA Remaining (h), SLA Paused (s), OLA Status, OLA Remaining (h), Inventory Item. `Submitted For` remains a display name; `Submitted For Email` is the validated customer notification address. `Inventory Item` must match an existing catalogue item by name (see Admin &rarr; Inventory); its workgroup is taken from the catalogue. IDs are ignored on import.</p>
                 <ul class="text-muted small mb-3">
                     <li>Missing <em>Type/Category/Group/State</em> values are created automatically.</li>
                     <li><em>Submitted By</em> must match an existing user (username or email).</li>
@@ -41,7 +41,7 @@
                     <i class="fas fa-download"></i> Download CSV template
                 </a>
                 <h6>Sample header row:</h6>
-                <code>Title,Description,Submitted By,Type,Category,Group,State,Status,Priority,Created,Resolved,SLA Status,SLA Paused (s),OLA Status</code>
+                <code>Title,Description,Submitted By,Type,Category,Group,State,Status,Priority,Created,Resolved,SLA Status,SLA Paused (s),OLA Status,Inventory Item</code>
             </div>
         </div>
     </div>

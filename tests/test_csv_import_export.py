@@ -9,7 +9,7 @@ HEADER = ['ID', 'Title', 'Description', 'Submitted By', 'Submitted For',
           'Submitted For Email', 'Assigned To', 'Group', 'State', 'Status', 'Type', 'Category',
           'Created', 'Resolved', 'Priority', 'SLA Status',
           'SLA Remaining (h)', 'SLA Paused (s)', 'OLA Status',
-          'OLA Remaining (h)']
+          'OLA Remaining (h)', 'Inventory Item']
 
 
 def _csv_bytes(rows):

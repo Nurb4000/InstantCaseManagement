@@ -616,7 +616,7 @@ CASE_CSV_HEADER = ['ID', 'Title', 'Description', 'Submitted By', 'Submitted For'
                    'Submitted For Email', 'Assigned To', 'Group', 'State', 'Status', 'Type', 'Category',
                    'Created', 'Resolved', 'Priority', 'SLA Status',
                    'SLA Remaining (h)', 'SLA Paused (s)', 'OLA Status',
-                   'OLA Remaining (h)']
+                   'OLA Remaining (h)', 'Inventory Item']
 
 
 def _case_csv_row(c):
@@ -635,7 +635,8 @@ def _case_csv_row(c):
             c.priority or '', c.sla_status or '',
             hours(get_sla_remaining_hours(c)),
             c.sla_total_paused_seconds or 0,
-            c.ola_status or '', hours(get_ola_remaining_hours(c))]
+            c.ola_status or '', hours(get_ola_remaining_hours(c)),
+            c.inventory_item.name if c.inventory_item else '']
 
 
 def _csv_response(cases, filename):
@@ -650,7 +651,8 @@ def _stream_case_csv(query, filename):
         yield CASE_CSV_HEADER
         stream_query = query.options(
             joinedload(Case.user), joinedload(Case.assigned_to),
-            joinedload(Case.assignment_group), joinedload(Case.state))
+            joinedload(Case.assignment_group), joinedload(Case.state),
+            joinedload(Case.inventory_item))
         for case in stream_query.yield_per(500):
             yield _case_csv_row(case)
 
@@ -1761,6 +1763,15 @@ def _import_plan(rows):
                          'detail': '; '.join(problems)})
             continue
 
+        # N1: items must already exist in the catalogue; never create inventory
+        # implicitly from a CSV value (the owning workgroup would be unknown).
+        inventory_name = (row.get('Inventory Item') or '').strip()
+        inventory_item = _resolve_inventory_item(inventory_name)
+        if inventory_name and inventory_item is None:
+            plan.append({'line': idx, 'title': title, 'action': 'skip',
+                         'detail': f'inventory item "{inventory_name}" not found'})
+            continue
+
         dup = _find_duplicate_case(title, description)
         if dup is not None:
             plan.append({'line': idx, 'title': title, 'action': 'skip',
@@ -1788,7 +1799,9 @@ def _import_plan(rows):
         plan.append({'line': idx, 'title': title, 'action': 'create',
                      'detail': f'submitter={submitter.username}',
                      'row': row, 'fields': fields,
-                     'submitter_id': submitter.id})
+                     'submitter_id': submitter.id,
+                     'inventory_item_id': (inventory_item.id
+                                           if inventory_item else None)})
     return plan
 
 
@@ -1848,6 +1861,7 @@ def _execute_import_plan(plan, actor):
                 sla_status=fields['sla_status'],
                 ola_status=fields['ola_status'],
                 sla_total_paused_seconds=fields['sla_total_paused_seconds'],
+                inventory_item_id=item.get('inventory_item_id'),
             )
             db.session.add(case)
             db.session.flush()
@@ -1996,7 +2010,7 @@ def import_template():
         ['', 'Example case', 'What happened and what is needed', 'alice',
          'customer', 'customer@example.com', 'bob', 'Support', 'New', 'open',
          'Technical', 'Software', '2026-01-15 09:30:00', '', 'P3', '',
-         '', '0', '', ''],
+         '', '0', '', '', ''],
     ]
     return Response(csv_text(rows), content_type='text/csv; charset=utf-8',
                     headers={'Content-Disposition':
@@ -2076,3 +2090,12 @@ def _resolve_or_create_group(name):
         db.session.add(group)
         db.session.flush()
     return group
+
+
+def _resolve_inventory_item(name):
+    """N1: inventory names are unique, so an import can resolve them directly."""
+    value = (name or '').strip()
+    if not value:
+        return None
+    return InventoryItem.query.filter(
+        InventoryItem.name.ilike(value)).first()

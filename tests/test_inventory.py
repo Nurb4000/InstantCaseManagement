@@ -1,4 +1,7 @@
 """N1: simplified inventory catalogue and case-item association."""
+import csv
+import io
+
 from app import db
 from app.models import (Case, CaseCategory, Group, InventoryItem, User)
 
@@ -132,3 +135,62 @@ def test_group_deletion_reassigns_inventory_items(staff_client, app):
     with app.app_context():
         assert Group.query.get(old_group_id) is None
         assert InventoryItem.query.get(item_id).group_id == new_group_id
+
+
+def _upload_csv(client, header, rows):
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(header)
+    for row in rows:
+        writer.writerow(row)
+    return client.post('/admin/cases/import', data={
+        'file': (io.BytesIO(out.getvalue().encode('utf-8')), 'cases.csv'),
+    }, content_type='multipart/form-data', follow_redirects=True)
+
+
+def test_inventory_item_round_trips_through_csv(staff_client, app):
+    from app.routes.cases import CASE_CSV_HEADER
+
+    item_id, _ = _make_item(app, 'CSV switch', 'Triage')
+    with app.app_context():
+        case = Case(title='Inventory CSV case', description='Port issue',
+                    user_id=User.query.filter_by(username='staffadmin').one().id,
+                    case_type='Technical', category='Software',
+                    inventory_item_id=item_id)
+        db.session.add(case)
+        db.session.commit()
+        cid = case.id
+
+    body = staff_client.get('/export/all').get_data(as_text=True).lstrip('\ufeff')
+    exported = next(row for row in csv.DictReader(io.StringIO(body))
+                    if row['Title'] == 'Inventory CSV case')
+    assert exported['Inventory Item'] == 'CSV switch'
+
+    with app.app_context():
+        db.session.delete(Case.query.get(cid))
+        db.session.commit()
+
+    response = _upload_csv(
+        staff_client, CASE_CSV_HEADER,
+        [[exported[name] for name in CASE_CSV_HEADER]])
+    assert response.status_code == 200
+    with app.app_context():
+        imported = Case.query.filter_by(title='Inventory CSV case').one()
+        assert imported.inventory_item_id == item_id
+
+
+def test_import_skips_unknown_inventory_item(staff_client, app):
+    from app.routes.cases import CASE_CSV_HEADER
+
+    with app.app_context():
+        username = User.query.filter_by(username='staffadmin').one().username
+    row = {name: '' for name in CASE_CSV_HEADER}
+    row.update({'Title': 'Unknown inventory case',
+                'Description': 'Skip me', 'Submitted By': username,
+                'Inventory Item': 'Not in catalogue'})
+    response = _upload_csv(
+        staff_client, CASE_CSV_HEADER,
+        [[row[name] for name in CASE_CSV_HEADER]])
+    assert 'inventory item' in response.get_data(as_text=True).lower()
+    with app.app_context():
+        assert Case.query.filter_by(title='Unknown inventory case').first() is None

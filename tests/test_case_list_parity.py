@@ -40,7 +40,7 @@ def test_csv_has_triage_columns_and_values(staff_client, app):
     header = rows[0]
     assert header[14:] == ['Priority', 'SLA Status', 'SLA Remaining (h)',
                            'SLA Paused (s)', 'OLA Status',
-                           'OLA Remaining (h)']
+                           'OLA Remaining (h)', 'Inventory Item']
     row = next(row for row in rows[1:] if row[0] == str(cid))
     assert row[14] == 'P1'
     assert row[15] == 'green'
