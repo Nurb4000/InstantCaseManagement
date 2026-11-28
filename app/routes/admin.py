@@ -7,8 +7,13 @@ from flask_login import login_required, current_user
 from app import db, crypto
 from app.audit import log_audit
 from app.csv_utils import csv_response
-from app.models import User, Group, Case, CaseState, CaseType, CaseCategory, OrgSetting, RoutingRule
-from app.forms import GroupForm, UserGroupForm, CaseStateForm, AdminPasswordResetForm, CaseTypeForm, CaseCategoryForm, AdminEditUserForm, AdminCreateUserForm, OrgSettingsForm, RoutingRuleForm
+from app.models import (User, Group, Case, CaseState, CaseType, CaseCategory,
+                        OrgSetting, RoutingRule, CaseStateTransition,
+                        CaseStateHistory)
+from app.forms import (GroupForm, UserGroupForm, CaseStateForm,
+                       AdminPasswordResetForm, CaseTypeForm, CaseCategoryForm,
+                       AdminEditUserForm, AdminCreateUserForm, OrgSettingsForm,
+                       RoutingRuleForm, StateTransitionForm)
 
 admin_bp = Blueprint('admin', __name__, url_prefix='/admin')
 
@@ -408,6 +413,17 @@ def delete_state(state_id):
     if cases_using:
         flash(f'Cannot delete "{state.name}" — {cases_using} case(s) are using it')
         return redirect(url_for('admin.list_states'))
+    # M10: history and transition rules keep named/ID references to states.
+    rules_using = CaseStateTransition.query.filter(db.or_(
+        CaseStateTransition.from_state_id == state_id,
+        CaseStateTransition.to_state_id == state_id)).count()
+    history_using = CaseStateHistory.query.filter(db.or_(
+        CaseStateHistory.from_state_id == state_id,
+        CaseStateHistory.to_state_id == state_id)).count()
+    if rules_using or history_using:
+        flash(f'Cannot delete "{state.name}" — referenced by {rules_using} '
+              f'transition rule(s) and {history_using} history row(s)')
+        return redirect(url_for('admin.list_states'))
     log_audit('state_delete', target_type='CaseState', target_id=state.id,
               details=f'name="{state.name}"')
     db.session.delete(state)
@@ -428,6 +444,105 @@ def toggle_state(state_id):
               details=f'name="{state.name}" hidden={state.hidden}')
     flash(f'State "{state.name}" is now {status}')
     return redirect(url_for('admin.list_states'))
+
+
+# ---- State transitions (M10) ----
+
+
+def _transition_form_choices(form, rule=None):
+    choices = [(0, 'Any state')] + [
+        (s.id, s.name) for s in CaseState.query.order_by(CaseState.sort_order).all()
+    ]
+    form.from_state_id.choices = choices
+    form.to_state_id.choices = choices
+    # M10: only pre-fill from the stored rule on GET. On POST the submitted
+    # values must win, otherwise edits (e.g. unchecking "enabled") are ignored.
+    if rule is not None and request.method == 'GET':
+        form.from_state_id.data = rule.from_state_id or 0
+        form.to_state_id.data = rule.to_state_id or 0
+        form.allowed_roles.data = rule.allowed_roles
+        form.requires_reason.data = bool(rule.requires_reason)
+        form.enabled.data = bool(rule.enabled)
+        form.note.data = rule.note
+    return form
+
+
+def _transition_values(form):
+    return {
+        'from_state_id': form.from_state_id.data or None,
+        'to_state_id': form.to_state_id.data or None,
+        'allowed_roles': ','.join(
+            r.strip() for r in form.allowed_roles.data.split(',') if r.strip()),
+        'requires_reason': bool(form.requires_reason.data),
+        'enabled': bool(form.enabled.data),
+        'note': (form.note.data or '').strip() or None,
+    }
+
+
+@admin_bp.route('/transitions')
+@login_required
+@admin_required
+def list_transitions():
+    rules = CaseStateTransition.query.order_by(
+        CaseStateTransition.from_state_id, CaseStateTransition.to_state_id,
+        CaseStateTransition.id).all()
+    return render_template('admin/transitions.html', rules=rules)
+
+
+@admin_bp.route('/transitions/create', methods=['GET', 'POST'])
+@login_required
+@admin_required
+def create_transition():
+    form = _transition_form_choices(StateTransitionForm())
+    if form.validate_on_submit():
+        rule = CaseStateTransition(**_transition_values(form))
+        db.session.add(rule)
+        db.session.commit()
+        log_audit('transition_create', target_type='CaseStateTransition',
+                  target_id=rule.id, details=_transition_details(rule))
+        flash('State transition rule created')
+        return redirect(url_for('admin.list_transitions'))
+    return render_template('admin/transition_form.html', form=form,
+                           title='Create Transition Rule')
+
+
+@admin_bp.route('/transitions/<int:rule_id>/edit', methods=['GET', 'POST'])
+@login_required
+@admin_required
+def edit_transition(rule_id):
+    rule = CaseStateTransition.query.get_or_404(rule_id)
+    form = _transition_form_choices(StateTransitionForm(obj=rule), rule)
+    if form.validate_on_submit():
+        for key, value in _transition_values(form).items():
+            setattr(rule, key, value)
+        db.session.commit()
+        log_audit('transition_edit', target_type='CaseStateTransition',
+                  target_id=rule.id, details=_transition_details(rule))
+        flash('State transition rule updated')
+        return redirect(url_for('admin.list_transitions'))
+    return render_template('admin/transition_form.html', form=form,
+                           title='Edit Transition Rule', rule=rule)
+
+
+@admin_bp.route('/transitions/<int:rule_id>/delete', methods=['POST'])
+@login_required
+@admin_required
+def delete_transition(rule_id):
+    rule = CaseStateTransition.query.get_or_404(rule_id)
+    details = _transition_details(rule)
+    db.session.delete(rule)
+    db.session.commit()
+    log_audit('transition_delete', target_type='CaseStateTransition',
+              target_id=rule_id, details=details)
+    flash('State transition rule deleted')
+    return redirect(url_for('admin.list_transitions'))
+
+
+def _transition_details(rule):
+    label = lambda state: state.name if state else 'Any'
+    return (f'{label(rule.from_state)} -> {label(rule.to_state)} '
+            f'roles={rule.allowed_roles} reason={rule.requires_reason} '
+            f'enabled={rule.enabled}')
 
 
 # ---- Routing Rules (H6) ----

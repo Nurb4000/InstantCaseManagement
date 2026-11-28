@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <h2>State Transition Rules</h2>
+    <a href="{{ url_for('admin.create_transition') }}" class="btn btn-primary">
+        <i class="fas fa-plus"></i> New Rule
+    </a>
+</div>
+<p class="text-muted">A rule restricts a state change. NULL/"Any" is a wildcard; the most
+    specific rule wins. A disabled rule explicitly forbids the change. With no rule,
+    any state may be selected by staff with a reason.</p>
+
+{% if rules %}
+    <div class="table-responsive">
+        <table class="table table-dark table-hover">
+            <thead><tr><th>From</th><th>To</th><th>Roles</th><th>Reason</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>
+                {% for rule in rules %}
+                <tr>
+                    <td>{{ rule.from_state.name if rule.from_state else 'Any state' }}</td>
+                    <td>{{ rule.to_state.name if rule.to_state else 'Any state' }}</td>
+                    <td>{{ rule.allowed_roles }}</td>
+                    <td>{{ 'Required' if rule.requires_reason else 'Optional' }}</td>
+                    <td><span class="{{ 'text-success' if rule.enabled else 'text-danger' }}">
+                        {{ 'Allowed' if rule.enabled else 'Forbidden' }}</span></td>
+                    <td>
+                        <a href="{{ url_for('admin.edit_transition', rule_id=rule.id) }}" class="btn btn-sm btn-outline-secondary">Edit</a>
+                        <form method="POST" action="{{ url_for('admin.delete_transition', rule_id=rule.id) }}" class="d-inline"
+                              onsubmit="return confirm('Delete this transition rule?')">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <button type="submit" class="btn btn-sm btn-outline-danger">Delete</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+{% else %}
+    <div class="text-center py-5">
+        <i class="fas fa-random fa-3x mb-3 text-muted"></i>
+        <h4>No transition rules yet</h4>
+        <p class="text-muted">State changes currently require only a reason.</p>
+    </div>
+{% endif %}
+{% endblock %}

@@ -23,6 +23,7 @@ from app.email import notify_group_assignment, notify_user_assignment, notify_co
 from app.notifications import create_notification, EVENT_LABELS
 from app.audit import log_audit
 from app.routing import apply_routing
+from app.state_transitions import apply_state_change
 
 cases_bp = Blueprint('cases', __name__)
 
@@ -682,31 +683,23 @@ def edit_case(case_id):
         if current_user.is_staff:
             new_state_id = form.state_id.data if form.state_id.data else None
             if new_state_id != old_state_id:
-                state_changed = True
                 reason = (form.state_change_reason.data or '').strip()
-                if not reason:
-                    flash('A reason is required when changing the case state')
+                # M10: shared guard + structured history for single and bulk edits.
+                applied, message = apply_state_change(
+                    case, new_state_id, current_user, reason)
+                if not applied:
+                    flash(message, 'error')
                     return render_template('edit_case.html', form=form, case=case)
-                comment = Comment(
-                    content=f'State changed: {reason}',
-                    user_id=current_user.id,
-                    case_id=case_id,
-                )
-                db.session.add(comment)
-            case.state_id = new_state_id
+                state_changed = True
+            else:
+                case.state_id = new_state_id
 
         db.session.commit()
 
         # SLA handling — H4: use the same configurable helper as bulk changes.
+        # M10: audit/history/notifications are recorded by apply_state_change().
         if state_changed:
             _apply_state_sla_effect(case, old_state_id)
-            # M3: state changes used to be email-free and invisible in the center.
-            state_label = case.state.name if case.state else 'no state'
-            for recipient in {r.id: r for r in (case.assigned_to, case.user) if r}.values():
-                create_notification(
-                    case, recipient, 'state_changed',
-                    f'Case #{case.id} state changed',
-                    f'State is now {state_label}.')
 
         # Recalculate SLA if case type changed
         if case.case_type != old_type_name:
@@ -1285,26 +1278,25 @@ def bulk_action():
         if not new_state_id:
             flash('No state selected')
             return redirect(url_for('cases.all_cases', **_preserve_params()))
+        failed_messages = []
         for case in candidates:
             if not _authorized(case):
                 counts['not_authorized'] += 1
                 continue
             old_state_id = case.state_id
-            case.state_id = new_state_id
-            db.session.add(Comment(
-                content=f'Bulk state change ({reason})',
-                user_id=current_user.id, case_id=case.id))
-            db.session.commit()
+            # M10: same transition guard and history as the single-case edit.
+            applied, message = apply_state_change(
+                case, new_state_id, current_user, reason,
+                audit_action='case_bulk_state',
+                comment_prefix='Bulk state change')
+            if not applied:
+                counts['condition_failed'] += 1
+                failed_messages.append(f'#{case.id}: {message}')
+                continue
             _apply_state_sla_effect(case, old_state_id)
-            log_audit('case_bulk_state', target_type='Case', target_id=case.id,
-                      details=f'state_id={new_state_id} by={current_user.username}')
-            state_label = case.state.name if case.state else 'no state'
-            for recipient in {r.id: r for r in (case.assigned_to, case.user) if r}.values():
-                create_notification(
-                    case, recipient, 'state_changed',
-                    f'Case #{case.id} state changed',
-                    f'State is now {state_label}.')
             counts['applied'] += 1
+        for message in failed_messages[:5]:
+            flash(message, 'error')
 
     elif action == 'assign':
         target_user = User.query.get(request.form.get('assigned_to', type=int)) if request.form.get('assigned_to', type=int) else None

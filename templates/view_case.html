@@ -235,6 +235,27 @@
         <p class="text-muted">No comments yet.</p>
     {% endif %}
 
+    <h3 class="mt-5 mb-4">State History</h3>
+    {% if case.state_history %}
+        <div class="table-responsive mb-4">
+            <table class="table table-dark table-hover">
+                <thead><tr><th>When</th><th>Change</th><th>Actor</th><th>Reason</th></tr></thead>
+                <tbody>
+                    {% for change in case.state_history|sort(attribute='timestamp', reverse=True) %}
+                    <tr>
+                        <td class="nowrap">{{ change.timestamp | local_fmt }}</td>
+                        <td>{{ change.from_state_name or 'no state' }} &rarr; {{ change.to_state_name or 'no state' }}</td>
+                        <td>{{ change.actor_name or 'system' }}</td>
+                        <td><small>{{ change.reason or '&mdash;' }}</small></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="text-muted">No state changes recorded yet.</p>
+    {% endif %}
+
     <h3 class="mt-5 mb-4">Attachments</h3>
 
     {% if current_user.is_authenticated %}

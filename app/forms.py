@@ -106,6 +106,27 @@ class LoginMfaForm(FlaskForm):
     code = StringField('Verification Code', validators=[DataRequired(), Length(min=6, max=6)])
 
 
+class StateTransitionForm(FlaskForm):
+    """M10: configure a guarded state transition."""
+    from_state_id = SelectField('From State', coerce=int, choices=[(0, 'Any state')])
+    to_state_id = SelectField('To State', coerce=int, choices=[(0, 'Any state')])
+    allowed_roles = StringField(
+        'Allowed Roles (comma-separated: any, staff, admin, assigned, owner)',
+        validators=[DataRequired(), Length(max=100)], default='any')
+    requires_reason = BooleanField('Require a reason', default=True)
+    enabled = BooleanField('Allow this transition', default=True)
+    note = StringField('Note', validators=[Optional(), Length(max=200)])
+
+    def validate_allowed_roles(self, field):
+        from app.state_transitions import ROLES
+        roles = {r.strip() for r in (field.data or '').split(',') if r.strip()}
+        if not roles:
+            raise ValidationError('Select at least one role')
+        unknown = roles - set(ROLES)
+        if unknown:
+            raise ValidationError(f'Unknown role(s): {", ".join(sorted(unknown))}')
+
+
 class TwoFactorEnableForm(FlaskForm):
     # F10: confirm a freshly provisioned secret by entering its current code.
     code = StringField('Verification Code', validators=[DataRequired(), Length(min=6, max=6)])

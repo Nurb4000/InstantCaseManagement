@@ -139,6 +139,54 @@ class CaseState(db.Model):
         return f'<CaseState {self.name}>'
 
 
+class CaseStateTransition(db.Model):
+    """M10: configurable guard for a from -> to state change.
+
+    NULL from/to means "any state". A disabled rule explicitly forbids the
+    transition; with no rule at all the legacy behaviour (any visible state)
+    remains so existing installs keep working.
+    """
+    __tablename__ = 'case_state_transition'
+
+    id = db.Column(db.Integer, primary_key=True)
+    from_state_id = db.Column(db.Integer, db.ForeignKey('case_state.id'),
+                              nullable=True)
+    to_state_id = db.Column(db.Integer, db.ForeignKey('case_state.id'),
+                            nullable=True)
+    # CSV of roles allowed to make this change: any, staff, admin,
+    # assigned (case assignee), owner (submitter).
+    allowed_roles = db.Column(db.String(100), nullable=False, default='any')
+    requires_reason = db.Column(db.Boolean, nullable=False, default=True)
+    enabled = db.Column(db.Boolean, nullable=False, default=True)
+    note = db.Column(db.String(200), nullable=True)
+
+    from_state = db.relationship('CaseState', foreign_keys=[from_state_id])
+    to_state = db.relationship('CaseState', foreign_keys=[to_state_id])
+
+
+class CaseStateHistory(db.Model):
+    """M10: structured, auditable timeline of state changes."""
+    __tablename__ = 'case_state_history'
+
+    id = db.Column(db.Integer, primary_key=True)
+    case_id = db.Column(db.Integer, db.ForeignKey('case.id'), nullable=False)
+    from_state_id = db.Column(db.Integer, db.ForeignKey('case_state.id'),
+                              nullable=True)
+    to_state_id = db.Column(db.Integer, db.ForeignKey('case_state.id'),
+                            nullable=True)
+    # Names survive deletion/renaming of the state configuration.
+    from_state_name = db.Column(db.String(100), nullable=True)
+    to_state_name = db.Column(db.String(100), nullable=True)
+    actor_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
+    actor_name = db.Column(db.String(80), nullable=True)
+    reason = db.Column(db.Text, nullable=True)
+    timestamp = db.Column(db.DateTime, default=datetime.utcnow,
+                          nullable=False, index=True)
+
+    case = db.relationship('Case', backref='state_history')
+    actor = db.relationship('User')
+
+
 class CaseType(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(100), nullable=False, unique=True)
