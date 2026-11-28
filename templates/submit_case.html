@@ -57,6 +57,14 @@
                                 <div class="invalid-feedback d-block">{{ error }}</div>
                             {% endfor %}
                         </div>
+                        <div class="col-md-4 mb-3">
+                            {{ form.inventory_item_id.label(class="form-label") }}
+                            {{ form.inventory_item_id(class="form-select") }}
+                            {% for error in form.inventory_item_id.errors %}
+                                <div class="invalid-feedback d-block">{{ error }}</div>
+                            {% endfor %}
+                            <small class="text-muted">Optional; item labels include their owning workgroup.</small>
+                        </div>
                         {% if current_user.is_staff %}
                         <div class="col-md-4 mb-3">
                             {{ form.state_id.label(class="form-label") }}

@@ -1,6 +1,6 @@
 """N1: simplified inventory catalogue and case-item association."""
 from app import db
-from app.models import Case, Group, InventoryItem, User
+from app.models import (Case, CaseCategory, Group, InventoryItem, User)
 
 
 def _seed(app):
@@ -30,3 +30,105 @@ def test_inventory_item_is_owned_by_group_and_linked_from_case(app):
         assert item in Group.query.get(group_id).inventory_items
         assert case.inventory_item_id == item_id
         assert case.inventory_item is item
+
+
+def _make_item(app, name, group_name, location=None):
+    with app.app_context():
+        group = Group.query.filter_by(name=group_name).first()
+        if group is None:
+            group = Group(name=group_name)
+            db.session.add(group)
+            db.session.flush()
+        item = InventoryItem(name=name, group_id=group.id,
+                             location=location)
+        db.session.add(item)
+        db.session.commit()
+        return item.id, group.id
+
+
+def _category_name(app):
+    with app.app_context():
+        category = CaseCategory.query.filter_by(hidden=False).first()
+        if category is None:
+            category = CaseCategory(name='Software', sort_order=0)
+            db.session.add(category)
+            db.session.commit()
+        return category.name
+
+
+def test_admin_can_create_and_filter_inventory_items(staff_client, app):
+    with app.app_context():
+        group_id = Group.query.filter_by(name='Triage').one().id
+    response = staff_client.post('/admin/inventory/create', data={
+        'name': 'Portable scanner 01', 'group_id': str(group_id),
+        'location': 'Depot A', 'notes': 'Barcode reader',
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    with app.app_context():
+        item = InventoryItem.query.filter_by(name='Portable scanner 01').one()
+        assert item.group_id == group_id
+        assert item.location == 'Depot A'
+    body = staff_client.get(
+        f'/admin/inventory?group_id={group_id}').get_data(as_text=True)
+    assert 'Portable scanner 01' in body
+    empty = staff_client.get(
+        '/admin/inventory?group_id=999999').get_data(as_text=True)
+    assert 'No inventory items yet' in empty
+
+
+def test_case_submit_edit_and_detail_show_workgroup_owned_item(staff_client, app):
+    item_id, _ = _make_item(app, 'Docking station 07', 'Triage')
+    category = _category_name(app)
+    response = staff_client.post('/submit_case', data={
+        'title': 'Dock failure', 'description': 'Will not charge',
+        'case_type': 'Technical', 'category': category,
+        'inventory_item_id': str(item_id),
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    with app.app_context():
+        case = Case.query.filter_by(title='Dock failure').one()
+        assert case.inventory_item_id == item_id
+    detail = staff_client.get(f'/case/{case.id}').get_data(as_text=True)
+    assert 'Docking station 07' in detail
+    assert 'Triage workgroup' in detail
+
+    response = staff_client.post(f'/case/{case.id}/edit', data={
+        'title': 'Dock failure', 'description': 'Will not charge',
+        'case_type': 'Technical', 'category': category,
+        'state_id': str(case.state_id or ''), 'inventory_item_id': '0',
+        'state_change_reason': 'inventory correction',
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    with app.app_context():
+        assert Case.query.get(case.id).inventory_item_id is None
+
+
+def test_deleting_item_clears_case_links(staff_client, app):
+    item_id, _ = _make_item(app, 'Test monitor', 'Triage')
+    category = _category_name(app)
+    staff_client.post('/submit_case', data={
+        'title': 'Display issue', 'description': 'Flickers',
+        'case_type': 'Technical', 'category': category,
+        'inventory_item_id': str(item_id),
+    }, follow_redirects=True)
+    with app.app_context():
+        case = Case.query.filter_by(title='Display issue').one()
+    staff_client.post(f'/admin/inventory/{item_id}/delete',
+                      follow_redirects=True)
+    with app.app_context():
+        assert InventoryItem.query.get(item_id) is None
+        assert Case.query.get(case.id).inventory_item_id is None
+
+
+def test_group_deletion_reassigns_inventory_items(staff_client, app):
+    item_id, old_group_id = _make_item(app, 'Relay unit', 'Retired team')
+    with app.app_context():
+        new_group_id = Group.query.filter_by(name='Triage').one().id
+    response = staff_client.post(
+        f'/admin/groups/{old_group_id}/delete',
+        data={'reassign_group_id': str(new_group_id)},
+        follow_redirects=True)
+    assert response.status_code == 200
+    with app.app_context():
+        assert Group.query.get(old_group_id) is None
+        assert InventoryItem.query.get(item_id).group_id == new_group_id

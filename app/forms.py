@@ -103,6 +103,9 @@ class CaseForm(FlaskForm):
         'Customer Email', validators=[Optional(), Email(), Length(max=320)])
     # F4: optional triage priority; defaulted to P3 in the submit route.
     priority = SelectField('Priority', coerce=str, validators=[Optional()], choices=[])
+    # N1: one optional inventory item per case; choices are populated in the route.
+    inventory_item_id = SelectField('Inventory Item', coerce=int,
+                                    validators=[Optional()], choices=[(0, '— No inventory item —')])
 
 
 class EditCaseForm(FlaskForm):
@@ -117,6 +120,8 @@ class EditCaseForm(FlaskForm):
     state_change_reason = TextAreaField('Reason for State Change', validators=[Optional()])
     # F4: allow re-prioritising a case during editing.
     priority = SelectField('Priority', coerce=str, validators=[Optional()], choices=[])
+    inventory_item_id = SelectField('Inventory Item', coerce=int,
+                                    validators=[Optional()], choices=[(0, '— No inventory item —')])
 
 
 class CommentForm(FlaskForm):
@@ -196,6 +201,15 @@ class HolidayForm(FlaskForm):
     label = StringField('Label', validators=[Optional(), Length(max=100)])
     group_id = SelectField('Applies to', coerce=int, choices=[(0, 'All groups')],
                            default=0)
+
+
+class InventoryItemForm(FlaskForm):
+    """N1: admin CRUD for a workgroup-owned inventory item."""
+    name = StringField('Item Name', validators=[DataRequired(), Length(max=120)])
+    group_id = SelectField('Workgroup', coerce=int, validators=[DataRequired()])
+    location = StringField('Location', validators=[Optional(), Length(max=120)])
+    notes = TextAreaField('Notes', validators=[Optional()])
+    hidden = BooleanField('Hide from case forms')
 
 
 class UserGroupForm(FlaskForm):

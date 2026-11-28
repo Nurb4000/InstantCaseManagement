@@ -17,7 +17,8 @@ from app.csv_utils import (csv_response, csv_text, stream_csv_response,
 from app.models import (Case, Comment, Attachment, User, Group, CaseState,
                         CaseType, CaseCategory, OLAEvent, SLAEvent,
                         EmailLog, Notification, AuditLog, CaseStateHistory,
-                        OrgSetting, KnowledgeArticle, EmailTemplate)
+                        OrgSetting, KnowledgeArticle, EmailTemplate,
+                        InventoryItem)
 from app.forms import CaseForm, CommentForm, AssignForm, EditCaseForm
 from app.ola import start_ola, stop_ola, restart_ola, update_ola, get_ola_elapsed, get_ola_remaining_hours
 from app.sla import start_sla, stop_sla, pause_sla, resume_sla, recalculate_sla, update_sla, get_sla_color, get_sla_pct, get_sla_remaining_hours
@@ -34,6 +35,19 @@ cases_bp = Blueprint('cases', __name__)
 
 def user_group_ids(user):
     return [g.id for g in user.groups]
+
+
+def _inventory_item_choices(selected_id=None):
+    """N1: visible items grouped by workgroup, plus a hidden current selection."""
+    query = InventoryItem.query.outerjoin(Group)
+    if selected_id:
+        query = query.filter(db.or_(
+            InventoryItem.hidden.is_(False), InventoryItem.id == selected_id))
+    else:
+        query = query.filter(InventoryItem.hidden.is_(False))
+    items = query.order_by(Group.name, InventoryItem.name).all()
+    return [(0, '— No inventory item —')] + [
+        (item.id, f'{item.name} ({item.group.name})') for item in items]
 
 
 def _search_filter(query, q, field='all'):
@@ -728,6 +742,8 @@ def submit_case():
     form.category.choices = [('', 'Select a category')] + [(c.name, c.name) for c in CaseCategory.query.filter_by(hidden=False).order_by(CaseCategory.sort_order).all()]
     # F4: offer the P1-P5 triage levels; default new cases to Medium (P3).
     form.priority.choices = [('', 'Not set')] + [(p, Case.PRIORITY_LABELS[p]) for p in Case.PRIORITY_LEVELS]
+    # N1: optionally link one workgroup-owned inventory item.
+    form.inventory_item_id.choices = _inventory_item_choices()
     new_state = CaseState.query.filter_by(name='New').first()
     if current_user.is_staff:
         states = CaseState.query.filter_by(hidden=False).order_by(CaseState.sort_order).all()
@@ -768,6 +784,7 @@ def submit_case():
             # F4: default to Medium (P3) when not chosen or invalid.
             priority=form.priority.data if form.priority.data in Case.PRIORITY_LEVELS else Case.PRIORITY_DEFAULT,
             duplicate_of_id=duplicates[0].id if duplicates else None,
+            inventory_item_id=form.inventory_item_id.data or None,
         )
         db.session.add(case)
         db.session.flush()
@@ -805,6 +822,8 @@ def edit_case(case_id):
     form.category.choices = [('', 'Select a category')] + [(c.name, c.name) for c in CaseCategory.query.filter_by(hidden=False).order_by(CaseCategory.sort_order).all()]
     # F4: pre-select the current priority and offer the P1-P5 levels.
     form.priority.choices = [('', 'Not set')] + [(p, Case.PRIORITY_LABELS[p]) for p in Case.PRIORITY_LEVELS]
+    # N1: keep a hidden item selectable while it remains linked to this case.
+    form.inventory_item_id.choices = _inventory_item_choices(case.inventory_item_id)
     if current_user.is_staff:
         states = CaseState.query.filter_by(hidden=False).order_by(CaseState.sort_order).all()
         form.state_id.choices = [(s.id, s.name) for s in states]
@@ -821,6 +840,7 @@ def edit_case(case_id):
         case.category = form.category.data
         case.submitted_for = form.submitted_for.data
         case.submitted_for_email = (form.submitted_for_email.data or '').strip() or None
+        case.inventory_item_id = form.inventory_item_id.data or None
         # F4: update priority only when a valid level is chosen; otherwise leave
         # the existing value untouched.
         if form.priority.data in Case.PRIORITY_LEVELS:

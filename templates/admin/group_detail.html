@@ -71,11 +71,12 @@
     </div>
 </div>
 
-{% if reference_counts.cases or reference_counts.rules or reference_counts.ola_events %}
+{% if reference_counts.cases or reference_counts.rules or reference_counts.ola_events or reference_counts.inventory_items %}
 <div class="alert alert-warning mt-4">
     <strong>This group is referenced by historical records.</strong>
-    {{ reference_counts.cases }} case(s), {{ reference_counts.rules }} routing rule(s)
-    and {{ reference_counts.ola_events }} OLA event(s) point at it. Deleting it
+    {{ reference_counts.cases }} case(s), {{ reference_counts.rules }} routing rule(s),
+    {{ reference_counts.ola_events }} OLA event(s) and
+    {{ reference_counts.inventory_items }} inventory item(s) point at it. Deleting it
     requires choosing a replacement group below; references are moved before the
     delete so no history is lost.
 </div>
@@ -88,7 +89,7 @@
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <div class="col-auto">
                 <select name="reassign_group_id" class="form-select form-select-sm"
-                        {{ 'required' if reference_counts.cases or reference_counts.rules or reference_counts.ola_events }}>
+                        {{ 'required' if reference_counts.cases or reference_counts.rules or reference_counts.ola_events or reference_counts.inventory_items }}>
                     <option value="">No replacement group</option>
                     {% for other in other_groups %}
                         <option value="{{ other.id }}">{{ other.name }}</option>

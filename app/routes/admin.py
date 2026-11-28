@@ -10,16 +10,16 @@ from flask_login import login_required, current_user
 from app import db, crypto
 from app.audit import log_audit
 from app.csv_utils import csv_response
-from app.models import (User, Group, Holiday, RecoveryCode, Case, CaseState,
-                        CaseType, CaseCategory,
+from app.models import (User, Group, Holiday, InventoryItem, RecoveryCode,
+                        Case, CaseState, CaseType, CaseCategory,
                         OrgSetting, RoutingRule, CaseStateTransition,
                         CaseStateHistory, LoginAttempt, OLAEvent,
-                         EmailLog, EmailTemplate)
+                        EmailLog, EmailTemplate)
 from app.forms import (GroupForm, UserGroupForm, CaseStateForm, HolidayForm,
-                       AdminPasswordResetForm, CaseTypeForm, CaseCategoryForm,
-                       AdminEditUserForm, AdminCreateUserForm, OrgSettingsForm,
-                       RoutingRuleForm, StateTransitionForm, EmailTestForm,
-                       EmailTemplateForm)
+                       InventoryItemForm, AdminPasswordResetForm,
+                       CaseTypeForm, CaseCategoryForm, AdminEditUserForm,
+                       AdminCreateUserForm, OrgSettingsForm, RoutingRuleForm,
+                       StateTransitionForm, EmailTestForm, EmailTemplateForm)
 
 admin_bp = Blueprint('admin', __name__, url_prefix='/admin')
 
@@ -121,6 +121,9 @@ def _group_reference_counts(group_id):
             Case.ola_group_id == group_id)).count(),
         'rules': RoutingRule.query.filter_by(group_id=group_id).count(),
         'ola_events': OLAEvent.query.filter_by(group_id=group_id).count(),
+        # N1: inventory items are owned by a group and must be reassigned too.
+        'inventory_items': InventoryItem.query.filter_by(
+            group_id=group_id).count(),
     }
 
 
@@ -153,6 +156,8 @@ def delete_group(group_id):
             rule.group_id = target.id
         for event in OLAEvent.query.filter_by(group_id=group.id).all():
             event.group_id = target.id
+        for item in InventoryItem.query.filter_by(group_id=group.id).all():
+            item.group_id = target.id
         counts['reassigned_to'] = target.name
         counts['cases_moved'] = moved
     log_audit('group_delete', target_type='Group', target_id=group.id,
@@ -177,6 +182,106 @@ def view_group(group_id):
     return render_template('admin/group_detail.html', group=group, form=form,
                            reference_counts=_group_reference_counts(group.id),
                            other_groups=other_groups)
+
+
+# ---- N1: simplified inventory ----
+
+def _inventory_group_choices():
+    return [(g.id, g.name) for g in Group.query.order_by(Group.name).all()]
+
+
+@admin_bp.route('/inventory')
+@login_required
+@admin_required
+def list_inventory():
+    group_id = request.args.get('group_id', type=int)
+    query = InventoryItem.query.join(Group)
+    if group_id:
+        query = query.filter(InventoryItem.group_id == group_id)
+    items = query.order_by(Group.name, InventoryItem.name).all()
+    return render_template(
+        'admin/inventory.html', items=items, form=InventoryItemForm(),
+        groups=_inventory_group_choices(), selected_group_id=group_id)
+
+
+@admin_bp.route('/inventory/create', methods=['GET', 'POST'])
+@login_required
+@admin_required
+def create_inventory_item():
+    form = InventoryItemForm()
+    form.group_id.choices = _inventory_group_choices()
+    if not form.group_id.choices:
+        flash('Create a workgroup before adding inventory items.')
+        return redirect(url_for('admin.list_inventory'))
+    if form.validate_on_submit():
+        name = form.name.data.strip()
+        if InventoryItem.query.filter_by(name=name).first():
+            flash('An inventory item with that name already exists')
+            return render_template('admin/inventory_form.html', form=form,
+                                   title='Add Inventory Item', item=None)
+        item = InventoryItem(
+            name=name, group_id=form.group_id.data,
+            location=(form.location.data or '').strip() or None,
+            notes=(form.notes.data or '').strip() or None,
+            hidden=bool(form.hidden.data))
+        db.session.add(item)
+        db.session.commit()
+        log_audit('inventory_item_create', target_type='InventoryItem',
+                  target_id=item.id,
+                  details=f'name="{item.name}" group_id={item.group_id}')
+        flash(f'Inventory item "{item.name}" added')
+        return redirect(url_for('admin.list_inventory'))
+    return render_template('admin/inventory_form.html', form=form,
+                           title='Add Inventory Item', item=None)
+
+
+@admin_bp.route('/inventory/<int:item_id>/edit', methods=['GET', 'POST'])
+@login_required
+@admin_required
+def edit_inventory_item(item_id):
+    item = InventoryItem.query.get_or_404(item_id)
+    form = InventoryItemForm(obj=item)
+    form.group_id.choices = _inventory_group_choices()
+    if form.validate_on_submit():
+        name = form.name.data.strip()
+        duplicate = InventoryItem.query.filter(
+            InventoryItem.name == name, InventoryItem.id != item.id).first()
+        if duplicate:
+            flash('An inventory item with that name already exists')
+            return render_template('admin/inventory_form.html', form=form,
+                                   title='Edit Inventory Item', item=item)
+        item.name = name
+        item.group_id = form.group_id.data
+        item.location = (form.location.data or '').strip() or None
+        item.notes = (form.notes.data or '').strip() or None
+        item.hidden = bool(form.hidden.data)
+        db.session.commit()
+        log_audit('inventory_item_edit', target_type='InventoryItem',
+                  target_id=item.id,
+                  details=f'name="{item.name}" group_id={item.group_id}')
+        flash('Inventory item updated')
+        return redirect(url_for('admin.list_inventory'))
+    return render_template('admin/inventory_form.html', form=form,
+                           title='Edit Inventory Item', item=item)
+
+
+@admin_bp.route('/inventory/<int:item_id>/delete', methods=['POST'])
+@login_required
+@admin_required
+def delete_inventory_item(item_id):
+    item = InventoryItem.query.get_or_404(item_id)
+    linked_cases = Case.query.filter_by(inventory_item_id=item.id).all()
+    for case in linked_cases:
+        case.inventory_item_id = None
+    details = (f'name="{item.name}" group_id={item.group_id} '
+               f'cases_detached={len(linked_cases)}')
+    db.session.delete(item)
+    db.session.commit()
+    log_audit('inventory_item_delete', target_type='InventoryItem',
+              target_id=item_id, details=details)
+    flash(f'Inventory item "{item.name}" deleted; '
+          f'{len(linked_cases)} case link(s) cleared')
+    return redirect(url_for('admin.list_inventory'))
 
 
 # ---- M12: business calendar closures ----

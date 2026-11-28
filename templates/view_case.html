@@ -41,6 +41,14 @@
                         <span class="text-muted">Not set</span>
                     {% endif %}
                 </li>
+                {% if case.inventory_item %}
+                    <li class="list-group-item bg-dark border-secondary d-flex justify-content-between align-items-center">
+                        <span>Inventory Item</span>
+                        <span>{{ case.inventory_item.name }}
+                            <small class="text-muted">({{ case.inventory_item.group.name }} workgroup)</small>
+                        </span>
+                    </li>
+                {% endif %}
                 {% if case.assigned_to %}
                     <li class="list-group-item bg-dark border-secondary d-flex justify-content-between align-items-center">
                         <span>Assigned To</span>
