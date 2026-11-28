@@ -1,0 +1,87 @@
+services:
+  # One-shot release step: migrations and idempotent seed data. Every long-lived
+  # service waits for it, so no process races schema creation.
+  release:
+    build: .
+    image: instantcasemanagement:local
+    env_file: .env
+    environment: &app_environment
+      FLASK_ENV: production
+      DATABASE_URL: sqlite:////data/instant_call_center.db
+      DB_PATH: /data/instant_call_center.db
+      UPLOAD_FOLDER: /data/uploads
+      BACKUP_DIR: /data/backups
+      INIT_DB_ON_START: "0"
+      SCHEDULER_ENABLED: "0"
+    volumes: &app_volumes
+      - case-data:/data
+    restart: "no"
+    command: ["sh", "-c", "flask --app run db upgrade && flask --app run seed"]
+
+  web:
+    build: .
+    image: instantcasemanagement:local
+    env_file: .env
+    environment:
+      <<: *app_environment
+      WEB_CONCURRENCY: "${WEB_CONCURRENCY:-2}"
+    volumes: *app_volumes
+    ports:
+      - "${HTTP_PORT:-5000}:5000"
+    depends_on:
+      release:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3); sys.exit(0 if r.status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+  # Exactly one scheduler process owns SLA/OLA updates and retention jobs.
+  scheduler:
+    build: .
+    image: instantcasemanagement:local
+    env_file: .env
+    environment:
+      <<: *app_environment
+      SCHEDULER_ENABLED: "1"
+    volumes: *app_volumes
+    depends_on:
+      release:
+        condition: service_completed_successfully
+    command: ["python", "scheduler_worker.py"]
+    restart: unless-stopped
+
+  # Optional IMAP reply poller: enable with `docker compose --profile mail up -d`.
+  inbound-mail:
+    build: .
+    image: instantcasemanagement:local
+    env_file: .env
+    profiles: ["mail"]
+    environment:
+      <<: *app_environment
+      SCHEDULER_ENABLED: "0"
+      INBOUND_MAIL_ENABLED: "1"
+    volumes: *app_volumes
+    depends_on:
+      release:
+        condition: service_completed_successfully
+    command: ["python", "inbound_mail_worker.py"]
+    restart: unless-stopped
+
+  # On-demand backup: `docker compose --profile backup run --rm backup`.
+  backup:
+    build: .
+    image: instantcasemanagement:local
+    env_file: .env
+    profiles: ["backup"]
+    environment:
+      <<: *app_environment
+      KEEP_BACKUPS: "${KEEP_BACKUPS:-14}"
+    volumes: *app_volumes
+    command: ["python", "scripts/backup.py"]
+
+volumes:
+  case-data:

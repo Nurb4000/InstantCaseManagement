@@ -1,0 +1,22 @@
+.git
+.github
+.venv
+venv
+env
+__pycache__
+*.py[cod]
+.pytest_cache
+.coverage
+htmlcov
+
+# Secrets and local state must never be baked into an image.
+.env
+.env.*
+*.db
+*.sqlite
+*.sqlite3
+uploads/*
+backups/
+
+# Tests are run on the host/CI; the runtime image only needs app code.
+tests

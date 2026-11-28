@@ -3,7 +3,8 @@
 A simple, self-hosted web-based case management tool for small teams.
 
 Python + Flask with SQLite by default (SQLAlchemy makes another backend possible).
-Gunicorn is supported for larger installs; see [Deployment](#deployment).
+Gunicorn is supported for larger installs, and a Docker Compose stack is included
+for single-host deploys; see [Deployment](#deployment).
 
 ## Features
 
@@ -28,6 +29,25 @@ Gunicorn is supported for larger installs; see [Deployment](#deployment).
 | Email & notifications (M3/M18/L6) | In-app notifications with preferences, SMTP notifications with explicit delivery status, admin test email, filterable outbox with resend, editable/previewable email templates and optional at-rest encryption enforcement |
 | Email (L4) | Outgoing mail via SMTP: assignment notices, comments, SLA events, resolution summaries, "email customer" from a case. On-behalf submissions can supply a validated customer address separate from the display name; legacy address-like names still work |
 | Inbound mail (H15) | Optional IMAP worker turns replies into case comments: `[Case #N]` subject tags or `In-Reply-To` Message-IDs route them, duplicates are dropped by Message-ID, supported attachments are stored with L5 metadata, and received mail is shown with direction/sender/body on the case page. Disabled unless explicitly enabled |
+
+### Inventory (N1)
+
+Inventory is a lightweight catalogue of items your team supports, not a stock
+count. Admins manage it under **Admin → Inventory**: create items with a globally
+unique name, an owning workgroup, optional location and notes, and a hidden flag.
+The list can be filtered by workgroup.
+
+On **Submit Case** and **Edit Case**, the optional **Inventory Item** selector
+shows each item with its owning workgroup (for example, `Portable scanner 01
+(Triage)`). The case page displays the linked item and workgroup so assignees can
+see which team owns it. Hidden items disappear from new selections but remain on
+cases already linked to them until the link is cleared.
+
+Deleting an item clears its case links (and is audited). Deleting a workgroup
+requires reassigning its inventory items to another group; the group detail page
+warns when items are affected. CSV exports include a final `Inventory Item`
+column, and imports resolve it by the unique item name — unknown names are
+skipped in preview rather than creating catalogue entries implicitly.
 
 ## Quick start
 
@@ -130,6 +150,48 @@ Staff only see cases in their groups; everyone else sees only cases they
 submitted. Soft-deleted cases are excluded.
 
 ## Deployment
+
+### Docker Compose (N2)
+
+A Compose stack is included for a single host. It keeps durable state (SQLite
+database, uploads and backups) in a named `case-data` volume mounted at `/data`,
+runs as a non-root user, and splits roles exactly like the manual deployment:
+
+- `release` — one-shot `flask db upgrade` + `flask seed` with `INIT_DB_ON_START=0`;
+- `web` — gunicorn with `WEB_CONCURRENCY` workers (default `2`) and
+  `SCHEDULER_ENABLED=0`;
+- `scheduler` — the single job/retention owner;
+- `inbound-mail` — optional IMAP poller behind the `mail` profile;
+- `backup` — on-demand `scripts/backup.py` behind the `backup` profile.
+
+```sh
+cp .env.example .env
+# Set a strong SECRET_KEY. On the very first boot only, set ADMIN_CREATE=true
+# and a strong ADMIN_PASSWORD; after the admin exists set ADMIN_CREATE=false
+# again and restart.
+docker compose up -d --build
+curl http://localhost:5000/health
+```
+
+`HTTP_PORT` (default `5000`) and `WEB_CONCURRENCY` (default `2`) may be set in
+`.env`. Compose overrides `DATABASE_URL`, `DB_PATH`, `UPLOAD_FOLDER`,
+`BACKUP_DIR`, `INIT_DB_ON_START` and `SCHEDULER_ENABLED` so containers use the
+volume and never race migrations. Every long-lived service waits for `release`
+to complete successfully, and `GET /health` is the container healthcheck.
+
+Optional services:
+
+```sh
+docker compose --profile mail up -d          # requires IMAP_* values in .env
+docker compose --profile backup run --rm backup
+```
+
+Backups are written to `/data/backups` inside the same volume; copy the volume
+off-host with your normal volume backup tooling. `docker compose down` preserves
+the named volume — add `-v` only when you intentionally want to destroy the
+database and uploads. Without Compose, build with `docker build -t
+instantcasemanagement .` and bind-mount `/data`, keeping the release/scheduler
+separation described below.
 
 - **Process ownership (H13):** a single-process install can just start the app —
   migrations, seed data and the scheduler run in `create_app()`. For multiple
