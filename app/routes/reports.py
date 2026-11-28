@@ -15,6 +15,11 @@ reports_bp = Blueprint('reports', __name__, url_prefix='/reports')
 
 
 def _sla_target_hours(case):
+    # M1: report compliance against the target frozen for the case, not the
+    # currently configured value (which may have changed after resolution).
+    snapshot = getattr(case, 'sla_target_hours_snapshot', None)
+    if snapshot is not None:
+        return snapshot
     ct = CaseType.query.filter_by(name=case.case_type).first()
     return ct.sla_hours if ct and ct.sla_hours else 0
 

@@ -221,6 +221,12 @@ class Case(db.Model):
     sla_total_paused_seconds = db.Column(db.Integer, default=0)
     ola_status = db.Column(db.String(20), nullable=True)
     sla_status = db.Column(db.String(20), nullable=True)
+    # M1: target snapshots frozen when the timers start. Config edits must not
+    # retroactively change historical countdowns/compliance. NULL means the
+    # case predates snapshots; callers then fall back to live configuration.
+    sla_target_hours_snapshot = db.Column(db.Float, nullable=True)
+    ola_target_hours_snapshot = db.Column(db.Float, nullable=True)
+    target_set_at = db.Column(db.DateTime, nullable=True)
     # F4: P1-P5 triage priority (P1 highest). NULL for cases created before this
     # field existed; new cases default to P3 (Medium) at submit time.
     priority = db.Column(db.String(4), nullable=True)

@@ -33,11 +33,26 @@ def get_org_business_hours_elapsed(start, end):
     return _org_business_hours_elapsed(start, end)
 
 
-def _get_case_type_sla_hours(case):
+def _live_case_type_sla_hours(case):
+    """Current configuration target (ignores the case's frozen snapshot)."""
     if not case.case_type:
         return 0
     ct = CaseType.query.filter_by(name=case.case_type).first()
     return ct.sla_hours if ct and ct.sla_hours else 0
+
+
+def _get_case_type_sla_hours(case):
+    """M1: use the case's snapshot when present, else live configuration."""
+    snapshot = getattr(case, 'sla_target_hours_snapshot', None)
+    if snapshot is not None:
+        return snapshot
+    return _live_case_type_sla_hours(case)
+
+
+def _snapshot_sla_target(case, when=None):
+    """Freeze the target that applies from now on (timer start / type change)."""
+    case.sla_target_hours_snapshot = _live_case_type_sla_hours(case)
+    case.target_set_at = when or datetime.utcnow()
 
 
 def _get_effective_wall_seconds(case, now=None):
@@ -168,9 +183,12 @@ def _log_sla_event(case, event_type, details=None):
 
 
 def start_sla(case):
-    case.sla_started_at = datetime.utcnow()
+    now = datetime.utcnow()
+    case.sla_started_at = now
     case.sla_paused_at = None
     case.sla_total_paused_seconds = 0
+    # M1: freeze the target at timer start so later config edits are inert.
+    _snapshot_sla_target(case, now)
     db.session.commit()
     target = _get_case_type_sla_hours(case)
     _log_sla_event(case, 'sla_started',
@@ -219,8 +237,11 @@ def resume_sla(case, reason=None):
 
 def recalculate_sla(case, old_type_name=None):
     """Recalculate SLA when case type changes. Does not reset the clock."""
+    old_target = _get_case_type_sla_hours(case)
+    # M1: an explicit type change adopts the new target from now on.
+    _snapshot_sla_target(case)
     target = _get_case_type_sla_hours(case)
     elapsed = get_sla_elapsed(case)
     pct = (elapsed / target) * 100 if target else 0
     _log_sla_event(case, 'sla_recalculated',
-                   details=f'SLA recalculated: type changed from "{old_type_name or "?"}" to "{case.case_type or "N/A"}", target {target}h, elapsed {elapsed:.2f}h ({pct:.1f}%)')
+                   details=f'SLA recalculated: type changed from "{old_type_name or "?"}" to "{case.case_type or "N/A"}", target {old_target}h -> {target}h, elapsed {elapsed:.2f}h ({pct:.1f}%)')

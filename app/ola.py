@@ -5,17 +5,19 @@ from app.email import notify_escalation
 from app.business_hours import group_business_hours_elapsed as _group_business_hours_elapsed
 
 
-def _get_thresholds(group):
-    red = group.ola_hours if group and group.ola_hours else 2.0
+def _get_thresholds(group, target_hours=None):
+    # M1: a case's frozen target takes precedence over live group settings.
+    red = target_hours if target_hours else (
+        group.ola_hours if group and group.ola_hours else 2.0)
     yellow = red * 0.7
     orange = red * 0.8
     return yellow, orange, red
 
 
-def get_ola_color(elapsed_hours, group=None):
+def get_ola_color(elapsed_hours, group=None, target_hours=None):
     if elapsed_hours is None:
         return None
-    yellow, orange, red = _get_thresholds(group)
+    yellow, orange, red = _get_thresholds(group, target_hours)
     if elapsed_hours >= red:
         return 'red'
     if elapsed_hours >= orange:
@@ -34,6 +36,22 @@ def _get_ola_group(case):
     if case.ola_group_id:
         return Group.query.get(case.ola_group_id)
     return case.assignment_group
+
+
+def _get_ola_target_hours(case):
+    """M1: frozen target for this case, falling back to live group config."""
+    snapshot = getattr(case, 'ola_target_hours_snapshot', None)
+    if snapshot is not None:
+        return snapshot
+    group = _get_ola_group(case)
+    return group.ola_hours if group and group.ola_hours else None
+
+
+def _snapshot_ola_target(case, when=None):
+    """Freeze the group's current OLA target (timer start/restart)."""
+    group = case.assignment_group
+    case.ola_target_hours_snapshot = group.ola_hours if group else None
+    case.target_set_at = when or datetime.utcnow()
 
 
 def _ola_elapsed(case):
@@ -80,7 +98,8 @@ def update_ola(case):
 
     elapsed = _ola_elapsed(case)
     group = _get_ola_group(case)
-    color = get_ola_color(elapsed, group=group)
+    color = get_ola_color(elapsed, group=group,
+                          target_hours=getattr(case, 'ola_target_hours_snapshot', None))
     _catch_up_events(case, color, elapsed)
 
     case.ola_status = color
@@ -103,6 +122,8 @@ def _log_event(case, event_type, group_name=None, details=None):
 def start_ola(case):
     case.ola_started_at = datetime.utcnow()
     case.ola_group_id = case.assignment_group_id
+    # M1: freeze the group target when the clock starts.
+    _snapshot_ola_target(case, case.ola_started_at)
     db.session.commit()
     _log_event(case, 'group_assigned',
                group_name=case.assignment_group.name if case.assignment_group else None,
@@ -130,6 +151,8 @@ def restart_ola(case):
                    details=f'OLA restarted after {elapsed:.2f} business hours, new group "{case.assignment_group.name if case.assignment_group else "N/A"}"')
     case.ola_started_at = datetime.utcnow()
     case.ola_group_id = case.assignment_group_id
+    # M1: a restart re-targets the new group from now on.
+    _snapshot_ola_target(case, case.ola_started_at)
     db.session.commit()
 
 
@@ -148,8 +171,7 @@ def get_ola_remaining_hours(case):
     """
     if case.ola_started_at is None or case.status == 'resolved' or case.assigned_to_id is not None:
         return None
-    group = _get_ola_group(case)
-    target = group.ola_hours if group and group.ola_hours else None
+    target = _get_ola_target_hours(case)
     if not target:
         return None
     return max(0.0, target - _ola_elapsed(case))
