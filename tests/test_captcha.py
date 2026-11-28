@@ -27,7 +27,7 @@ def test_generate_captcha_challenge_is_arithmetic():
     m = re.match(r'^(\d+) ([+-]) (\d+)$', question)
     assert m, question
     a, op, b = int(m.group(1)), m.group(2), int(m.group(3))
-    assert answer == (a + b) if op == '+' else (a - b)
+    assert answer == ((a + b) if op == '+' else (a - b))
     assert answer >= 0
 
 
