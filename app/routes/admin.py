@@ -10,10 +10,11 @@ from flask_login import login_required, current_user
 from app import db, crypto
 from app.audit import log_audit
 from app.csv_utils import csv_response
-from app.models import (User, Group, Case, CaseState, CaseType, CaseCategory,
+from app.models import (User, Group, Holiday, Case, CaseState, CaseType,
+                        CaseCategory,
                         OrgSetting, RoutingRule, CaseStateTransition,
                         CaseStateHistory, LoginAttempt, OLAEvent)
-from app.forms import (GroupForm, UserGroupForm, CaseStateForm,
+from app.forms import (GroupForm, UserGroupForm, CaseStateForm, HolidayForm,
                        AdminPasswordResetForm, CaseTypeForm, CaseCategoryForm,
                        AdminEditUserForm, AdminCreateUserForm, OrgSettingsForm,
                        RoutingRuleForm, StateTransitionForm)
@@ -62,6 +63,7 @@ def create_group():
             business_hours_start=form.business_hours_start.data,
             business_hours_end=form.business_hours_end.data,
             business_hours_days=','.join(form.business_hours_days.data),
+            business_timezone=(form.business_timezone.data or '').strip() or 'UTC',
             manager_id=form.manager_id.data if form.manager_id.data else None,
             ola_hours=form.ola_hours.data if form.ola_hours.data else 2.0
         )
@@ -98,6 +100,7 @@ def edit_group(group_id):
         group.business_hours_start = form.business_hours_start.data
         group.business_hours_end = form.business_hours_end.data
         group.business_hours_days = ','.join(form.business_hours_days.data)
+        group.business_timezone = (form.business_timezone.data or '').strip() or 'UTC'
         group.manager_id = form.manager_id.data if form.manager_id.data else None
         group.ola_hours = form.ola_hours.data if form.ola_hours.data else 2.0
         db.session.commit()
@@ -172,6 +175,60 @@ def view_group(group_id):
     return render_template('admin/group_detail.html', group=group, form=form,
                            reference_counts=_group_reference_counts(group.id),
                            other_groups=other_groups)
+
+
+# ---- M12: business calendar closures ----
+
+@admin_bp.route('/holidays')
+@login_required
+@admin_required
+def list_holidays():
+    holidays = Holiday.query.order_by(Holiday.date.desc(), Holiday.id).all()
+    group_names = {g.id: g.name for g in Group.query.all()}
+    return render_template('admin/holidays.html', holidays=holidays,
+                           group_names=group_names, form=HolidayForm())
+
+
+@admin_bp.route('/holidays/create', methods=['GET', 'POST'])
+@login_required
+@admin_required
+def create_holiday():
+    form = HolidayForm()
+    form.group_id.choices = [(0, 'All groups')] + [
+        (g.id, g.name) for g in Group.query.order_by(Group.name).all()]
+    if form.validate_on_submit():
+        group_id = form.group_id.data or None
+        existing = Holiday.query.filter_by(date=form.date.data,
+                                           group_id=group_id).first()
+        if existing:
+            flash('A closure already exists for that date and scope')
+            return render_template('admin/holiday_form.html', form=form,
+                                   title='Add Closure')
+        holiday = Holiday(date=form.date.data,
+                          label=(form.label.data or '').strip(),
+                          group_id=group_id)
+        db.session.add(holiday)
+        db.session.commit()
+        log_audit('holiday_create', target_type='Holiday', target_id=holiday.id,
+                  details=f'date={holiday.date} group_id={group_id}')
+        flash(f'Closure on {holiday.date} added')
+        return redirect(url_for('admin.list_holidays'))
+    return render_template('admin/holiday_form.html', form=form,
+                           title='Add Closure')
+
+
+@admin_bp.route('/holidays/<int:holiday_id>/delete', methods=['POST'])
+@login_required
+@admin_required
+def delete_holiday(holiday_id):
+    holiday = Holiday.query.get_or_404(holiday_id)
+    details = f'date={holiday.date} group_id={holiday.group_id}'
+    db.session.delete(holiday)
+    db.session.commit()
+    log_audit('holiday_delete', target_type='Holiday', target_id=holiday_id,
+              details=details)
+    flash('Closure removed')
+    return redirect(url_for('admin.list_holidays'))
 
 
 @admin_bp.route('/groups/<int:group_id>/users/add', methods=['POST'])
@@ -995,6 +1052,7 @@ def org_settings():
         org.business_hours_start = form.business_hours_start.data
         org.business_hours_end = form.business_hours_end.data
         org.business_hours_days = ','.join(form.business_hours_days.data)
+        org.business_timezone = (form.business_timezone.data or '').strip() or 'UTC'
         org.smtp_server = form.smtp_server.data or ''
         if form.smtp_port.data:
             try:

@@ -1,6 +1,6 @@
 import re
 from flask_wtf import FlaskForm
-from wtforms import StringField, PasswordField, TextAreaField, SelectField, BooleanField, SelectMultipleField, FloatField, HiddenField, IntegerField
+from wtforms import StringField, PasswordField, TextAreaField, SelectField, BooleanField, SelectMultipleField, FloatField, HiddenField, IntegerField, DateField
 from wtforms.validators import DataRequired, Email, Length, ValidationError, Optional, NumberRange
 
 # Obvious/common passwords that must never be accepted, regardless of complexity.
@@ -12,6 +12,18 @@ WEAK_PASSWORDS = {
 }
 
 MIN_PASSWORD_LENGTH = 12
+
+
+def validate_business_timezone(form, field):
+    """M12: reject unknown IANA zones instead of silently using UTC."""
+    name = (field.data or '').strip()
+    if not name:
+        return
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, TypeError):
+        raise ValidationError('Unknown timezone (use an IANA name such as Europe/London).')
 
 
 def _check_password_strength(password):
@@ -151,8 +163,19 @@ class GroupForm(FlaskForm):
         ('Mon', 'Monday'), ('Tue', 'Tuesday'), ('Wed', 'Wednesday'),
         ('Thu', 'Thursday'), ('Fri', 'Friday'), ('Sat', 'Saturday'), ('Sun', 'Sunday')
     ])
+    business_timezone = StringField(
+        'Business Timezone (IANA, e.g. Europe/London)',
+        validators=[Optional(), validate_business_timezone], default='UTC')
     manager_id = SelectField('Manager', coerce=int, validators=[Optional()])
     ola_hours = FloatField('OLA Target (hours)', validators=[Optional()], default=2.0)
+
+
+class HolidayForm(FlaskForm):
+    """M12: full-day closure, global or scoped to one group (OLA only)."""
+    date = DateField('Date (YYYY-MM-DD)', validators=[DataRequired()])
+    label = StringField('Label', validators=[Optional(), Length(max=100)])
+    group_id = SelectField('Applies to', coerce=int, choices=[(0, 'All groups')],
+                           default=0)
 
 
 class UserGroupForm(FlaskForm):
@@ -223,6 +246,9 @@ class OrgSettingsForm(FlaskForm):
         ('Mon', 'Monday'), ('Tue', 'Tuesday'), ('Wed', 'Wednesday'),
         ('Thu', 'Thursday'), ('Fri', 'Friday'), ('Sat', 'Saturday'), ('Sun', 'Sunday')
     ])
+    business_timezone = StringField(
+        'Business Timezone (IANA, e.g. Europe/London)',
+        validators=[Optional(), validate_business_timezone], default='UTC')
     smtp_server = StringField('SMTP Server', validators=[Optional()])
     smtp_port = StringField('SMTP Port', validators=[Optional()])
     smtp_username = StringField('SMTP Username', validators=[Optional()])

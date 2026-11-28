@@ -10,7 +10,7 @@
                 <form method="POST">
                     {{ form.hidden_tag() }}
                     <h5>Business Hours</h5>
-                    <p class="text-muted mb-4">Used for SLA calculations across all cases.</p>
+                    <p class="text-muted mb-4">Used for SLA calculations across all cases. Times below are interpreted in the business timezone, and DST transitions are honoured.</p>
                     <div class="row mb-3">
                         <div class="col-md-6">
                             {{ form.business_hours_start.label(class="form-label") }}
@@ -25,6 +25,15 @@
                         {{ form.business_hours_days.label(class="form-label") }}
                         {{ form.business_hours_days(class="form-select", multiple=True, size=7) }}
                     </div>
+                    <div class="mb-3">
+                        {{ form.business_timezone.label(class="form-label") }}
+                        {{ form.business_timezone(class="form-control", placeholder="UTC") }}
+                        {% for error in form.business_timezone.errors %}
+                            <div class="invalid-feedback d-block">{{ error }}</div>
+                        {% endfor %}
+                        <small class="form-text text-muted">IANA name, e.g. <code>Europe/London</code>, <code>America/New_York</code>. Blank means UTC.</small>
+                    </div>
+                    <p class="text-muted mb-4"><a href="{{ url_for('admin.list_holidays') }}">Manage holidays / closures</a></p>
 
                     <hr class="my-4">
                     <h5>Email Settings (SMTP)</h5>

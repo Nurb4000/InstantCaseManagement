@@ -15,9 +15,14 @@ Behavior is identical to the day-by-day version (verified by a differential
 test in ``tests/test_business_hours.py``).
 """
 import calendar
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta, timezone as utc_timezone
+from functools import lru_cache
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from app.models import OrgSetting
+from flask import has_app_context
+
+from app import db
+from app.models import Holiday, OrgSetting
 
 
 def _biz_weekday_indices(bh_days):
@@ -135,22 +140,94 @@ def _end_of_day(d):
     return datetime(d.year, d.month, d.day, 23, 59, 59, 999999)
 
 
+@lru_cache(maxsize=64)
+def _zone(name):
+    """M12: resolve an IANA timezone, falling back to UTC for bad values.
+
+    Invalid names are rejected by the settings forms, but older rows may still
+    contain one, so calculations must never raise on a bad configuration.
+    """
+    try:
+        return ZoneInfo(name or 'UTC')
+    except (ZoneInfoNotFoundError, ValueError, TypeError):
+        return ZoneInfo('UTC')
+
+
+def _as_utc_naive(value):
+    """Normalize any instant to a naive UTC datetime (how columns are stored)."""
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(utc_timezone.utc).replace(tzinfo=None)
+
+
+def _closed_dates(first, last, group_id=None):
+    """M12: closure dates in range — global holidays plus group-scoped ones."""
+    if not has_app_context():
+        return set()
+    query = Holiday.query.filter(Holiday.date >= first, Holiday.date <= last)
+    if group_id is None:
+        query = query.filter(Holiday.group_id.is_(None))
+    else:
+        query = query.filter(db.or_(
+            Holiday.group_id.is_(None), Holiday.group_id == group_id))
+    return {row[0] for row in query.with_entities(Holiday.date).all()}
+
+
+def _business_hours_elapsed_in_zone(start, end, tz_name, bh_start, bh_end,
+                                    bh_days, holidays=(), group_id=None):
+    """M12: business hours using a real timezone and full-day closures.
+
+    Each day's business window is built as a timezone-aware local interval and
+    converted to UTC before clamping, so DST transitions count real elapsed
+    hours (a 01:00–04:00 window on a spring-forward day is two hours, not three).
+    """
+    if start is None or end is None:
+        return 0.0
+    start_utc, end_utc = _as_utc_naive(start), _as_utc_naive(end)
+    if end_utc <= start_utc or bh_end <= bh_start:
+        return 0.0
+
+    tz = _zone(tz_name)
+    biz = _biz_weekday_indices(bh_days)
+    local_first = start_utc.astimezone(tz).date()
+    local_last = end_utc.astimezone(tz).date()
+    closed = set(holidays) | _closed_dates(local_first, local_last, group_id)
+
+    total_seconds = 0.0
+    day = local_first
+    while day <= local_last:
+        if day.weekday() in biz and day not in closed:
+            open_utc = datetime.combine(day, time(bh_start), tzinfo=tz) \
+                .astimezone(utc_timezone.utc).replace(tzinfo=None)
+            close_utc = datetime.combine(day, time(bh_end), tzinfo=tz) \
+                .astimezone(utc_timezone.utc).replace(tzinfo=None)
+            lo, hi = max(start_utc, open_utc), min(end_utc, close_utc)
+            if hi > lo:
+                total_seconds += (hi - lo).total_seconds()
+        day += timedelta(days=1)
+    return total_seconds / 3600.0
+
+
 def org_business_hours_elapsed(start, end):
     """Business hours per the organization's settings (used by SLA)."""
-    if start is None or end is None or end <= start:
+    if start is None or end is None:
         return 0.0
     org = OrgSetting.get()
-    bh_start = org.business_hours_start or 6
-    bh_end = org.business_hours_end or 18
+    bh_start = org.business_hours_start if org.business_hours_start is not None else 6
+    bh_end = org.business_hours_end if org.business_hours_end is not None else 18
     bh_days = set(org.business_hours_days.split(',')) if org.business_hours_days else {'Mon', 'Tue', 'Wed', 'Thu', 'Fri'}
-    return _business_hours_elapsed(start, end, bh_start, bh_end, bh_days)
+    return _business_hours_elapsed_in_zone(
+        start, end, org.business_timezone, bh_start, bh_end, bh_days)
 
 
 def group_business_hours_elapsed(start, now, group):
     """Business hours for a single group (used by OLA)."""
-    if start is None or now is None or now <= start:
+    if start is None or now is None:
         return 0.0
     bh_start = group.business_hours_start if group and group.business_hours_start is not None else 6
     bh_end = group.business_hours_end if group and group.business_hours_end is not None else 18
     bh_days = set(group.business_hours_days.split(',')) if group and group.business_hours_days else {'Mon', 'Tue', 'Wed', 'Thu', 'Fri'}
-    return _business_hours_elapsed(start, now, bh_start, bh_end, bh_days)
+    tz_name = group.business_timezone if group and group.business_timezone else 'UTC'
+    return _business_hours_elapsed_in_zone(
+        start, now, tz_name, bh_start, bh_end, bh_days,
+        group_id=group.id if group else None)

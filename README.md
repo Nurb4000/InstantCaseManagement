@@ -15,7 +15,7 @@ Gunicorn is supported for larger installs; see [Deployment](#deployment).
 | Routing (H6) | Admin-configurable rules match type/category/priority/submitter to a group and optional assignee; precedence + specificity decide, Triage is the fallback, and the chosen rule is audited |
 | State transitions (M10) | Admin-configurable from&nbsp;&rarr;&nbsp;to rules (allowed roles, reason required, allow/forbid); shared guard for single and bulk edits, structured history on the case timeline, plus audit and notification on every change |
 | Dashboards | One canonical case list with shared priority/state/SLA/OLA filters and columns; searchable/sortable/resizable tables |
-| SLA / OLA | Business-hours-based resolution timer (SLA) and group pickup timer (OLA), countdown colours, pause/resume, breach events and notifications. Targets are frozen per case at timer start so later config edits never rewrite history (M1). **SLA pauses in any state an admin marks "Pause SLA clock" (seeded defaults: "Waiting on Customer", "Waiting on Vendor", "Waiting on Resolution Approval")** |
+| SLA / OLA | Business-hours-based resolution timer (SLA) and group pickup timer (OLA), countdown colours, pause/resume, breach events and notifications. Targets are frozen per case at timer start so later config edits never rewrite history (M1). **SLA pauses in any state an admin marks "Pause SLA clock" (seeded defaults: "Waiting on Customer", "Waiting on Vendor", "Waiting on Resolution Approval")**. Organization and per-group business timezones (M12) make windows local to the team; DST transitions count real hours, and full-day holidays/closures are excluded from SLA/OLA and reports |
 | Reporting (F1/M6) | Volume by day/week/month with group/assignee/type/priority/status/SLA-bucket/date/deleted filters shared by view and export; clickable breakdowns that drill into the matching cases; open breach and at-risk counters; business-hours first-response and resolution times (median + p90, system/workflow comments excluded); CSV export carries the active filters and one reconciliable row per case with a date-stamped filename |
 | Audit trail (F2/M7) | Administrative and case actions recorded with actor/target/details; filter by action, target, actor and UTC date range, paginated view, CSV export uses the same filters. Configurable retention exports old rows to CSV before purging; admin login history view/export with shared filters |
 | Notifications (F7) | In-app notification centre with unread nav badge, 11 workflow event types, unread/read/archived filters and case links; per-user channel and event preferences under the account menu |
@@ -85,8 +85,12 @@ start in production with a short or placeholder `SECRET_KEY`.
 | `LLAMA_CPP_USER_URL` / `LLAMA_CPP_STAFF_URL` | local llama.cpp | Chat completion endpoints for end users and staff |
 | `FLASK_ENV` | — | Present in the example file for compatibility; ignored by Flask 3 |
 
-SMTP host, port, credentials, encryption and org working hours are configured in
-the web UI under **Admin → Organization Settings** and stored in the database.
+SMTP host, port, credentials, encryption, org working hours and the IANA business
+timezone are configured in the web UI under **Admin → Organization Settings** and
+stored in the database. Group-level OLA hours/timezones are set on each group;
+full-day closures (global or group-specific) are managed under **Admin → Holidays /
+Closures**. All timer timestamps remain UTC in the database; the business timezone
+is applied only when computing elapsed business hours, so DST changes are correct.
 
 ## Case API
 

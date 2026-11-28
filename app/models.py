@@ -123,6 +123,12 @@ class Group(db.Model):
     business_hours_start = db.Column(db.Integer, default=6)
     business_hours_end = db.Column(db.Integer, default=18)
     business_hours_days = db.Column(db.String(100), default='Mon,Tue,Wed,Thu,Fri')
+    # M12: the hours above are interpreted in this IANA timezone (UTC by default).
+    business_timezone = db.Column(db.String(64), nullable=False,
+                                  default='UTC', server_default='UTC')
+    # M12: group-specific holidays supplement the organization-wide ones.
+    holidays = db.relationship('Holiday', backref='group',
+                               cascade='all, delete-orphan')
     manager_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
     ola_hours = db.Column(db.Float, default=2.0)
     users = db.relationship('User', secondary=user_groups, back_populates='groups', lazy='select')
@@ -130,6 +136,24 @@ class Group(db.Model):
 
     def __repr__(self):
         return f'<Group {self.name}>'
+
+
+class Holiday(db.Model):
+    """M12: a full-day closure for SLA/OLA business-hour calculations.
+
+    ``group_id IS NULL`` means the whole organization; a group-scoped holiday
+    applies only to that group's OLA clock (in addition to global holidays).
+    """
+    __tablename__ = 'holiday'
+
+    id = db.Column(db.Integer, primary_key=True)
+    date = db.Column(db.Date, nullable=False, index=True)
+    label = db.Column(db.String(100), nullable=False, default='')
+    group_id = db.Column(db.Integer, db.ForeignKey(
+        'group.id', ondelete='SET NULL'), nullable=True, index=True)
+
+    def __repr__(self):
+        return f'<Holiday {self.date} {self.label}>'
 
 
 class CaseState(db.Model):
@@ -434,6 +458,9 @@ class OrgSetting(db.Model):
     business_hours_start = db.Column(db.Integer, default=6)
     business_hours_end = db.Column(db.Integer, default=18)
     business_hours_days = db.Column(db.String(100), default='Mon,Tue,Wed,Thu,Fri')
+    # M12: business hours are evaluated in this IANA timezone.
+    business_timezone = db.Column(db.String(64), nullable=False,
+                                  default='UTC', server_default='UTC')
     smtp_server = db.Column(db.String(200), default='')
     smtp_port = db.Column(db.Integer, default=587)
     smtp_username = db.Column(db.String(200), default='')
