@@ -23,7 +23,7 @@ Gunicorn is supported for larger installs; see [Deployment](#deployment).
 | CSV import/export (M5) | One 19-column export shape for every case list; downloadable template; preview reports all skipped rows and can export the full error report; imports preserve status, priority, dates, SLA/OLA status/pause counters and restore exported clocks; batch commits atomically |
 | Soft delete & retention (F5/M8) | Deleted-cases view with restore, eligible-case preview and typed-confirmation purge; automatic retention policy configured in Organization Settings (0 disables); purge detaches notifications/email logs and logs a summary |
 | Duplicate detection (F6/M2) | Warns on near-identical submissions with links; override with a reason, review overrides, merge duplicates (moving comments/attachments/events), and skip or flag duplicate CSV rows before import |
-| Knowledge base & chat (F11/M14) | Admin-authored articles, promotion of resolved cases to drafts, llama.cpp chat grounded in published articles (and resolved cases for staff), configurable model/prompts and an admin-only backend health probe |
+| Knowledge base & chat (F11/M14/M15) | Admin-authored articles, promotion of resolved cases to drafts, llama.cpp chat grounded in published articles (and resolved cases for staff), configurable model/prompts, an admin-only backend health probe, and per-user server-side conversations with retention and deletion |
 | Email | Outgoing mail via SMTP: assignment notices, comments, SLA events, resolution summaries, "email customer" from a case |
 
 ## Quick start
@@ -85,6 +85,8 @@ start in production with a short or placeholder `SECRET_KEY`.
 | `LLAMA_CPP_USER_URL` / `LLAMA_CPP_STAFF_URL` | local llama.cpp | Chat completion endpoints for end users and staff |
 | `CHAT_MODEL` / `CHAT_TEMPERATURE` / `CHAT_MAX_TOKENS` / `CHAT_TIMEOUT_S` | `local-model` / `0.7` / `1024` / `30` | Chat backend tuning (`CHAT_TEMPERATURE` is in tenths, e.g. `7` = 0.7); admin-only `/chat/health` shows the active settings and backend status |
 | `CHAT_USER_SYSTEM_PROMPT` / `CHAT_STAFF_SYSTEM_PROMPT` | built-in defaults | Base prompts for the user/staff chat endpoints |
+| `CHAT_CONTEXT_MESSAGES` | 20 | Maximum prior messages replayed to the backend per turn |
+| `CHAT_HISTORY_RETENTION_DAYS` | 30 | Age at which saved server-side conversations are purged |
 | `FLASK_ENV` | — | Present in the example file for compatibility; ignored by Flask 3 |
 | `AUTH_TOKEN_TTL_MIN` | 30 | Lifetime in minutes of password-reset / verification links |
 | `PROXY_FIX` | false | Set to `true` only when the app is behind a trusted reverse proxy; enables `ProxyFix` so throttling sees the real client IP |

@@ -513,6 +513,44 @@ class KnowledgeArticle(db.Model):
         return f'<KnowledgeArticle {self.id} {self.title}>'
 
 
+class ChatConversation(db.Model):
+    """M15: server-side chat history scoped to one user and one role.
+
+    The browser keeps only an optional short local draft; durable history lives
+    here so a shared workstation cannot replay another account's RAG-grounded
+    conversation.
+    """
+    __tablename__ = 'chat_conversation'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False,
+                        index=True)
+    role = db.Column(db.String(16), nullable=False, default='user')
+    title = db.Column(db.String(200), nullable=False, default='Chat')
+    messages = db.Column(db.Text, nullable=False, default='[]')
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False,
+                           index=True)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow,
+                           onupdate=datetime.utcnow, nullable=False)
+
+    owner = db.relationship('User')
+
+    def message_list(self):
+        import json
+        try:
+            value = json.loads(self.messages or '[]')
+            return value if isinstance(value, list) else []
+        except (ValueError, TypeError):
+            return []
+
+    def set_messages(self, messages):
+        import json
+        self.messages = json.dumps(messages[-200:])
+
+    def __repr__(self):
+        return f'<ChatConversation {self.id} user={self.user_id}>'
+
+
 class OrgSetting(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     business_hours_start = db.Column(db.Integer, default=6)

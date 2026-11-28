@@ -7,7 +7,16 @@
                 <i class="fas fa-comment-dots"></i>
                 {% if current_user.is_staff %}Staff Chat{% else %}Support Chat{% endif %}
             </h2>
-            <div class="d-flex gap-2">
+            <div class="d-flex gap-2 align-items-center">
+                <select id="conversation-select" class="form-select form-select-sm" style="width:auto;" onchange="openConversation(this.value)">
+                    <option value="">New conversation</option>
+                    {% for conv in conversations %}
+                    <option value="{{ conv.id }}">{{ conv.title }}</option>
+                    {% endfor %}
+                </select>
+                <button class="btn btn-outline-danger btn-sm" onclick="deleteConversation()" title="Delete selected conversation">
+                    <i class="fas fa-trash"></i>
+                </button>
                 {% if current_user.is_admin %}
                 <button class="btn btn-outline-info btn-sm" onclick="checkBackend()">
                     <i class="fas fa-heartbeat"></i> Check backend
@@ -48,19 +57,57 @@
     const chatForm = document.getElementById('chat-form');
     const chatInput = document.getElementById('chat-input');
     const welcomeMsg = document.getElementById('welcome-msg');
-
+    const conversationSelect = document.getElementById('conversation-select');
+    // M15: never reuse one global key across accounts or roles on a shared
+    // workstation. Local storage is only a short draft; durable history is
+    // stored server-side per user.
+    const historyKey = 'case_chat_history_v2_{{ current_user.id }}_{{ "staff" if current_user.is_staff else "user" }}';
+    const maxLocalMessages = 20;
+    let conversationId = null;
     let chatHistory = [];
 
     try {
-        const saved = localStorage.getItem('case_chat_history');
+        const saved = localStorage.getItem(historyKey);
         if (saved) {
-            chatHistory = JSON.parse(saved);
+            chatHistory = JSON.parse(saved).slice(-maxLocalMessages);
             chatHistory.forEach(msg => appendMessage(msg.role, msg.content));
         }
     } catch (e) {}
 
     function saveHistory() {
-        localStorage.setItem('case_chat_history', JSON.stringify(chatHistory));
+        chatHistory = chatHistory.slice(-maxLocalMessages);
+        localStorage.setItem(historyKey, JSON.stringify(chatHistory));
+    }
+
+    function renderMessages() {
+        messagesEl.querySelectorAll('.d-flex.mb-3').forEach(el => el.remove());
+        chatHistory.forEach(msg => appendMessage(msg.role, msg.content));
+        if (!chatHistory.length) welcomeMsg.style.display = '';
+    }
+
+    async function openConversation(id) {
+        if (!id) {
+            conversationId = null;
+            chatHistory = [];
+            saveHistory();
+            renderMessages();
+            return;
+        }
+        const resp = await fetch(`/chat/conversations/${id}`);
+        if (!resp.ok) return;
+        const data = await resp.json();
+        conversationId = data.id;
+        chatHistory = data.messages.slice(-maxLocalMessages);
+        saveHistory();
+        renderMessages();
+    }
+
+    async function deleteConversation() {
+        if (!conversationId || !confirm('Delete this conversation?')) return;
+        await fetch(`/chat/conversations/${conversationId}`, { method: 'DELETE' });
+        conversationSelect.querySelector(`option[value="${conversationId}"]`)?.remove();
+        conversationSelect.value = '';
+        await openConversation('');
     }
 
     function scrollToBottom() {
@@ -96,12 +143,15 @@
         return msgDiv.querySelector('.chat-text');
     }
 
-    function clearHistory() {
+    async function clearHistory() {
         if (!confirm('Clear all chat history?')) return;
+        if (conversationId) {
+            await fetch(`/chat/conversations/${conversationId}/clear`,
+                        { method: 'POST' });
+        }
         chatHistory = [];
         saveHistory();
-        messagesEl.querySelectorAll('.d-flex.mb-3').forEach(el => el.remove());
-        welcomeMsg.style.display = '';
+        renderMessages();
     }
 
     async function checkBackend() {
@@ -142,6 +192,23 @@
         chatHistory.push({ role: 'user', content: text });
         saveHistory();
 
+        if (!conversationId) {
+            const created = await fetch('/chat/conversations', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title: text.slice(0, 60) }),
+            });
+            if (created.ok) {
+                const conv = await created.json();
+                conversationId = conv.id;
+                const option = document.createElement('option');
+                option.value = conv.id;
+                option.textContent = conv.title;
+                conversationSelect.insertBefore(option, conversationSelect.firstChild.nextSibling);
+                conversationSelect.value = conv.id;
+            }
+        }
+
         const contentEl = appendStreamingMessage();
         let fullResponse = '';
 
@@ -149,7 +216,10 @@
             const resp = await fetch(chatEndpoint, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ messages: chatHistory }),
+                body: JSON.stringify({
+                    messages: chatHistory,
+                    conversation_id: conversationId,
+                }),
             });
 
             if (!resp.ok) {

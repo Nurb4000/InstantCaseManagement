@@ -1,12 +1,15 @@
+import json
 import logging
 import os
+from datetime import datetime, timedelta
 
 import requests
-from flask import (Blueprint, Response, jsonify, render_template, request,
-                   stream_with_context)
+from flask import (Blueprint, Response, abort, jsonify, render_template,
+                   request, stream_with_context)
 from flask_login import current_user, login_required
 
-from app import csrf, knowledge, limiter
+from app import csrf, db, knowledge, limiter
+from app.models import ChatConversation
 
 chat_bp = Blueprint('chat', __name__)
 logger = logging.getLogger(__name__)
@@ -83,10 +86,83 @@ def chat_health():
     })
 
 
+def _retention_cutoff():
+    days = _env_int('CHAT_HISTORY_RETENTION_DAYS', 30)
+    return datetime.utcnow() - timedelta(days=days)
+
+
+def _purge_old_conversations():
+    """M15: bound server-side retention without a background worker."""
+    ChatConversation.query.filter(
+        ChatConversation.created_at < _retention_cutoff()).delete(
+            synchronize_session=False)
+    db.session.commit()
+
+
 @chat_bp.route('/chat')
 @login_required
 def chat_page():
-    return render_template('chat.html')
+    _purge_old_conversations()
+    conversations = ChatConversation.query.filter_by(
+        user_id=current_user.id).order_by(
+            ChatConversation.updated_at.desc()).all()
+    return render_template('chat.html', conversations=conversations)
+
+
+@chat_bp.route('/chat/conversations', methods=['GET', 'POST'])
+@csrf.exempt
+@login_required
+def chat_conversations():
+    """M15: list/create conversations for the signed-in user only."""
+    _purge_old_conversations()
+    if request.method == 'POST':
+        data = request.get_json(silent=True) or {}
+        title = str(data.get('title') or 'Chat').strip()[:200] or 'Chat'
+        conv = ChatConversation(
+            user_id=current_user.id,
+            role='staff' if current_user.is_staff else 'user', title=title,
+            messages='[]')
+        db.session.add(conv)
+        db.session.commit()
+        return jsonify({'id': conv.id, 'title': conv.title}), 201
+    rows = ChatConversation.query.filter_by(user_id=current_user.id).order_by(
+        ChatConversation.updated_at.desc()).all()
+    return jsonify({'conversations': [
+        {'id': c.id, 'title': c.title,
+         'updated_at': c.updated_at.isoformat()} for c in rows
+    ]})
+
+
+def _my_conversation(conversation_id):
+    conv = ChatConversation.query.get(conversation_id)
+    if conv is None or conv.user_id != current_user.id:
+        abort(404)
+    return conv
+
+
+@chat_bp.route('/chat/conversations/<int:conversation_id>',
+               methods=['GET', 'DELETE'])
+@csrf.exempt
+@login_required
+def chat_conversation(conversation_id):
+    conv = _my_conversation(conversation_id)
+    if request.method == 'DELETE':
+        db.session.delete(conv)
+        db.session.commit()
+        return jsonify({'deleted': True})
+    return jsonify({'id': conv.id, 'title': conv.title,
+                    'messages': conv.message_list()})
+
+
+@chat_bp.route('/chat/conversations/<int:conversation_id>/clear',
+               methods=['POST'])
+@csrf.exempt
+@login_required
+def chat_conversation_clear(conversation_id):
+    conv = _my_conversation(conversation_id)
+    conv.set_messages([])
+    db.session.commit()
+    return jsonify({'cleared': True})
 
 
 @chat_bp.route('/chat/user', methods=['POST'])
@@ -131,6 +207,15 @@ def _proxy_chat(llama_url, system_prompt, config, *, include_cases=False):
     if not isinstance(messages, list):
         return {'error': "'messages' must be a list"}, 400
 
+    # M15: cap the context window so huge local histories cannot be replayed
+    # to the backend on every turn.
+    window = _env_int('CHAT_CONTEXT_MESSAGES', 20)
+    messages = messages[-window:]
+
+    conv = None
+    if data.get('conversation_id') is not None:
+        conv = _my_conversation(data['conversation_id'])
+
     # F11: ground the model in published KB articles (and, for staff, resolved
     # cases in their groups) relevant to the latest user message.
     retrieved = knowledge.build_context(
@@ -150,7 +235,27 @@ def _proxy_chat(llama_url, system_prompt, config, *, include_cases=False):
         'max_tokens': config['max_tokens'],
     }
 
+    def _persist(role, content):
+        """M15: append one message to the owner's server-side conversation."""
+        if conv is None or not content:
+            return
+        try:
+            fresh = ChatConversation.query.get(conv.id)
+            if fresh is None or fresh.user_id != current_user.id:
+                return
+            if fresh.title == 'Chat':
+                fresh.title = str(content)[:60] or 'Chat'
+            saved = fresh.message_list()
+            saved.append({'role': role, 'content': str(content)[:8000]})
+            fresh.set_messages(saved)
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            logger.exception('Could not persist chat history')
+
     def generate():
+        answer = []
+        _persist('user', _last_user_message(messages))
         try:
             resp = requests.post(
                 llama_url,
@@ -166,8 +271,18 @@ def _proxy_chat(llama_url, system_prompt, config, *, include_cases=False):
                        f'{resp.status_code}"}}\n\n')
                 return
             for line in resp.iter_lines(decode_unicode=True):
-                if line:
-                    yield line + '\n'
+                if not line:
+                    continue
+                if isinstance(line, str) and line.startswith('data: '):
+                    try:
+                        event = json.loads(line[6:])
+                        delta = event.get('choices', [{}])[0].get(
+                            'delta', {}).get('content')
+                        if isinstance(delta, str):
+                            answer.append(delta)
+                    except (ValueError, TypeError, IndexError, AttributeError):
+                        pass
+                yield line + '\n'
         except requests.exceptions.ConnectionError:
             yield 'data: {"error": "Unable to connect to the AI backend"}\n\n'
         except requests.exceptions.Timeout:
@@ -176,6 +291,8 @@ def _proxy_chat(llama_url, system_prompt, config, *, include_cases=False):
             # M14: log details server-side, never expose str(e) to clients.
             logger.exception('Chat backend request failed')
             yield 'data: {"error": "AI backend request failed"}\n\n'
+        finally:
+            _persist('assistant', ''.join(answer))
 
     return Response(
         stream_with_context(generate()),
