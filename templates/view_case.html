@@ -268,14 +268,39 @@
         </form>
     {% endif %}
 
-    {% if case.attachments %}
+    {% if attachments %}
         <ul class="list-group">
-            {% for attachment in case.attachments %}
-                <li class="list-group-item bg-dark border-secondary d-flex justify-content-between align-items-center">
-                    <a href="{{ url_for('cases.download_attachment', attachment_id=attachment.id) }}" class="text-info">
-                        {{ attachment.filename }}
-                    </a>
-                    <small class="text-muted">{{ attachment.uploaded_date | local_fmt }}</small>
+            {% for attachment in attachments %}
+                <li class="list-group-item bg-dark border-secondary">
+                    <div class="d-flex justify-content-between align-items-center">
+                        <a href="{{ url_for('cases.download_attachment', attachment_id=attachment.id) }}" class="text-info">
+                            {{ attachment.filename }}
+                        </a>
+                        <small class="text-muted">
+                            {{ attachment.uploaded_date | local_fmt }}
+                            {% if attachment.size_bytes %}&middot; {{ (attachment.size_bytes / 1024)|round|int }} KB{% endif %}
+                            {% if attachment.content_type %}&middot; {{ attachment.content_type }}{% endif %}
+                        </small>
+                    </div>
+                    {% if attachment.checksum_sha256 %}
+                    <small class="text-muted d-block">SHA-256: <code>{{ attachment.checksum_sha256[:16] }}…</code></small>
+                    {% endif %}
+                    <div class="d-flex gap-2 mt-2">
+                        <form method="POST" enctype="multipart/form-data"
+                              action="{{ url_for('cases.upload_attachment', case_id=case.id) }}">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <input type="hidden" name="replace_attachment_id" value="{{ attachment.id }}">
+                            <div class="input-group input-group-sm">
+                                <input type="file" class="form-control" name="file" required>
+                                <button type="submit" class="btn btn-outline-info">Replace</button>
+                            </div>
+                        </form>
+                        <form method="POST"
+                              action="{{ url_for('cases.delete_attachment', case_id=case.id, attachment_id=attachment.id) }}">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <button type="submit" class="btn btn-outline-danger">Remove</button>
+                        </form>
+                    </div>
                 </li>
             {% endfor %}
         </ul>

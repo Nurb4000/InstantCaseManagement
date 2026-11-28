@@ -1,4 +1,6 @@
 import base64
+import hashlib
+import mimetypes
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -23,6 +25,7 @@ from app.ola import start_ola, stop_ola, restart_ola, update_ola, get_ola_elapse
 from app.sla import start_sla, stop_sla, pause_sla, resume_sla, recalculate_sla, update_sla, get_sla_color, get_sla_pct, get_sla_remaining_hours
 from app.email import notify_group_assignment, notify_user_assignment, notify_comment_added, notify_resolution, send_email
 from app.notifications import create_notification, EVENT_LABELS
+from app.attachment_security import scan_upload
 from app.audit import log_audit
 from app.routing import apply_routing
 from app.state_transitions import apply_state_change
@@ -291,6 +294,31 @@ def expired_cases(retention_days=None):
     cutoff = datetime.utcnow() - timedelta(days=days)
     return (Case.query.filter(Case.deleted_at.isnot(None), Case.deleted_at < cutoff)
             .order_by(Case.deleted_at.asc()).all())
+
+
+def purge_deleted_attachments(retention_days=None):
+    """L5: physically remove attachments soft-deleted beyond retention.
+
+    Returns the number of files cleaned up. A retention of 0 disables purging,
+    matching deleted-case retention behaviour.
+    """
+    days = _retention_days() if retention_days is None else retention_days
+    if days <= 0:
+        return 0
+    cutoff = datetime.utcnow() - timedelta(days=days)
+    rows = (Attachment.query.filter(Attachment.deleted_at.isnot(None),
+                                    Attachment.deleted_at < cutoff).all())
+    for row in rows:
+        try:
+            if os.path.exists(row.filepath):
+                os.remove(row.filepath)
+        except OSError:
+            # A missing/unlinkable file must not block metadata cleanup.
+            pass
+        db.session.delete(row)
+    if rows:
+        db.session.commit()
+    return len(rows)
 
 
 def purge_expired_cases(retention_days=None, actor_name=None):
@@ -883,6 +911,8 @@ def view_case(case_id):
     sla_remaining = get_sla_remaining_hours(case)
 
     return render_template('view_case.html', case=case,
+                            attachments=[a for a in case.attachments
+                                         if a.deleted_at is None],
                             comment_form=comment_form,
                             assign_form=assign_form,
                             all_groups=all_groups,
@@ -1228,21 +1258,60 @@ def upload_attachment(case_id):
     if not allowed_file(file.filename):
         flash('File type not allowed')
         return redirect(url_for('cases.view_case', case_id=case_id))
-    if file:
-        original_filename = secure_filename(file.filename)
-        unique_filename = str(uuid.uuid4()) + '_' + original_filename
-        filepath = os.path.join(current_app.config['UPLOAD_FOLDER'], unique_filename)
-        file.save(filepath)
-        attachment = Attachment(
-            filename=original_filename,
-            filepath=filepath,
-            case_id=case_id,
-        )
-        db.session.add(attachment)
-        db.session.commit()
-        log_audit('case_attachment_upload', target_type='Case', target_id=case.id,
-                  details=f'filename="{original_filename}" by={current_user.username}')
-        flash('File uploaded successfully')
+
+    original_filename = secure_filename(file.filename)
+    payload = file.read()
+    if not payload:
+        flash('The uploaded file is empty')
+        return redirect(url_for('cases.view_case', case_id=case_id))
+    max_bytes = current_app.config.get('MAX_CONTENT_LENGTH') or 16 * 1024 * 1024
+    if len(payload) > max_bytes:
+        flash(f'File is too large (maximum {max_bytes // (1024 * 1024)} MB)')
+        return redirect(url_for('cases.view_case', case_id=case_id))
+    try:
+        scan_upload(payload, original_filename)
+    except ValueError as exc:
+        flash(str(exc), 'error')
+        return redirect(url_for('cases.view_case', case_id=case_id))
+
+    replaced = None
+    replacement_id = request.form.get('replace_attachment_id', '').strip()
+    if replacement_id.isdigit():
+        replaced = Attachment.query.filter_by(
+            id=int(replacement_id), case_id=case_id).first()
+        if replaced is None or replaced.deleted_at is not None:
+            flash('The attachment selected for replacement is unavailable',
+                  'error')
+            return redirect(url_for('cases.view_case', case_id=case_id))
+
+    unique_filename = str(uuid.uuid4()) + '_' + original_filename
+    filepath = os.path.join(current_app.config['UPLOAD_FOLDER'], unique_filename)
+    with open(filepath, 'wb') as handle:
+        handle.write(payload)
+    content_type = (mimetypes.guess_type(original_filename)[0]
+                    or file.mimetype or 'application/octet-stream')
+    attachment = Attachment(
+        filename=original_filename,
+        filepath=filepath,
+        case_id=case_id,
+        content_type=content_type[:120],
+        size_bytes=len(payload),
+        checksum_sha256=hashlib.sha256(payload).hexdigest(),
+        uploaded_by_id=current_user.id,
+        replaces_attachment_id=replaced.id if replaced else None,
+    )
+    if replaced is not None:
+        replaced.deleted_at = datetime.utcnow()
+    db.session.add(attachment)
+    db.session.commit()
+    action = 'case_attachment_replace' if replaced else 'case_attachment_upload'
+    details = (f'filename="{original_filename}" size={len(payload)} '
+               f'sha256={attachment.checksum_sha256} '
+               f'by={current_user.username}')
+    if replaced:
+        details += f' replaces_id={replaced.id} replaces="{replaced.filename}"'
+    log_audit(action, target_type='Case', target_id=case.id, details=details)
+    flash('File replaced successfully' if replaced else 'File uploaded successfully')
     return redirect(url_for('cases.view_case', case_id=case_id))
 
 
@@ -1297,8 +1366,37 @@ def download_attachment(attachment_id):
     if not current_user.is_staff and case.user_id != current_user.id:
         flash('Access denied')
         return redirect(url_for('cases.dashboard'))
+    if attachment.deleted_at is not None:
+        flash('This attachment has been removed')
+        return redirect(url_for('cases.view_case', case_id=case.id))
     return send_file(attachment.filepath, as_attachment=True,
-                     download_name=attachment.filename)
+                     download_name=attachment.filename,
+                     mimetype=attachment.content_type or 'application/octet-stream')
+
+
+@cases_bp.route('/case/<int:case_id>/attachment/<int:attachment_id>/delete',
+                methods=['POST'])
+@login_required
+def delete_attachment(case_id, attachment_id):
+    """L5: owner/staff removal keeps an audit trail and defers file deletion."""
+    case = _load_case(case_id)
+    if not current_user.is_staff and case.user_id != current_user.id:
+        flash('Access denied')
+        return redirect(url_for('cases.dashboard'))
+    attachment = Attachment.query.filter_by(
+        id=attachment_id, case_id=case_id).first_or_404()
+    if attachment.deleted_at is None:
+        attachment.deleted_at = datetime.utcnow()
+        db.session.commit()
+        log_audit('case_attachment_delete', target_type='Case',
+                  target_id=case_id,
+                  details=f'filename="{attachment.filename}" '
+                          f'attachment_id={attachment_id} '
+                          f'by={current_user.username}')
+        flash('Attachment removed')
+    else:
+        flash('Attachment was already removed')
+    return redirect(url_for('cases.view_case', case_id=case_id))
 
 
 @cases_bp.route('/api/cases')
@@ -1655,7 +1753,8 @@ def purge_cases_route():
         flash('Type PURGE to confirm the permanent deletion', 'error')
         return redirect(url_for('cases.list_deleted_cases'))
     kept = purge_expired_cases(actor_name=current_user.username)
-    flash(f'Purged {kept} expired deleted case(s)')
+    cleaned = purge_deleted_attachments()
+    flash(f'Purged {kept} expired deleted case(s) and {cleaned} removed attachment(s)')
     return redirect(url_for('cases.list_deleted_cases'))
 
 

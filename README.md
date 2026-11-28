@@ -11,7 +11,7 @@ Gunicorn is supported for larger installs; see [Deployment](#deployment).
 |---|---|
 | Accounts | Signups (optionally disabled, email verification required before case submission — M19), manual user creation, staff/admin roles, group memberships, progressive CAPTCHA (answers stored server-side, M20), login throttling, expiring/rate-limited TOTP step with replay protection (M20), TOTP two-factor auth with single-use recovery codes and an audited admin override (H10), self-service password reset by email (H9), forced password change after an admin reset |
 | Offboarding (M13) | Disable a user in one click: login and existing sessions stop working immediately, open cases move to a chosen active colleague (or become unassigned), group memberships/manager links are cleared and the action is audited. Disabled users are filterable and can be reactivated; they never appear as assignees. Deleting a group referenced by cases/routing rules requires an explicit replacement group |
-| Cases | Submit, assign, transfer, take ownership, classify by type/category, track state, private file attachments, public comments and staff-only internal notes, email customer, priority P1–P5 with globally consistent triage-first ordering; case lists are paginated with indexed filters, and CSV exports stream in batches (M24); possible duplicates can be linked, reviewed and merged (M2) |
+| Cases | Submit, assign, transfer, take ownership, classify by type/category, track state, private file attachments (L5: type/size/SHA-256 metadata, optional scanner, replace/remove with an audit trail), public comments and staff-only internal notes, email customer, priority P1–P5 with globally consistent triage-first ordering; case lists are paginated with indexed filters, and CSV exports stream in batches (M24); possible duplicates can be linked, reviewed and merged (M2) |
 | Routing (H6) | Admin-configurable rules match type/category/priority/submitter to a group and optional assignee; precedence + specificity decide, Triage is the fallback, and the chosen rule is audited |
 | State transitions (M10) | Admin-configurable from&nbsp;&rarr;&nbsp;to rules (allowed roles, reason required, allow/forbid); shared guard for single and bulk edits, structured history on the case timeline, plus audit and notification on every change |
 | Dashboards | One canonical case list with shared priority/state/SLA/OLA filters and columns; searchable/sortable/resizable tables |
@@ -68,6 +68,7 @@ start in production with a short or placeholder `SECRET_KEY`.
 | `SECRET_KEY_ALLOW_WEAK` | false | Escape hatch for local development only |
 | `DATABASE_URL` | `sqlite:///instant_call_center.db` | SQLAlchemy database URL |
 | `UPLOAD_FOLDER` | `uploads` | Attachment storage directory |
+| `ATTACHMENT_SCAN_COMMAND` | *(unset)* | Optional scanner command (e.g. `clamdscan --fdpass`); a non-zero exit rejects an upload (L5) |
 | `LOG_FILE` | *(unset)* | Optional rotating (10 MB × 5) request log; stderr logging always stays on |
 | `SCHEDULER_ENABLED` | true | Set `0` in web workers so only the dedicated scheduler process runs jobs |
 | `INIT_DB_ON_START` | true | Set `0` when schema/seed are applied by the release step instead |

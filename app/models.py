@@ -661,3 +661,16 @@ class Attachment(db.Model):
     filepath = db.Column(db.String(300), nullable=False)
     uploaded_date = db.Column(db.DateTime, default=datetime.utcnow)
     case_id = db.Column(db.Integer, db.ForeignKey('case.id'), nullable=False)
+    # L5: provenance/verification metadata and a soft-delete trail. Files are
+    # unlinked physically only when they fall out of the retention window.
+    content_type = db.Column(db.String(120), nullable=True)
+    size_bytes = db.Column(db.Integer, nullable=True)
+    checksum_sha256 = db.Column(db.String(64), nullable=True)
+    uploaded_by_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
+    deleted_at = db.Column(db.DateTime, nullable=True)
+    replaces_attachment_id = db.Column(
+        db.Integer, db.ForeignKey('attachment.id'), nullable=True)
+
+    __table_args__ = (
+        db.Index('ix_attachment_deleted_at', 'deleted_at'),
+    )
