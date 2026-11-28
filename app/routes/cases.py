@@ -19,6 +19,7 @@ from app.sla import start_sla, stop_sla, pause_sla, resume_sla, recalculate_sla,
 from app.email import notify_group_assignment, notify_user_assignment, notify_comment_added, notify_resolution, send_email
 from app.notifications import create_notification, EVENT_LABELS
 from app.audit import log_audit
+from app.routing import apply_routing
 
 cases_bp = Blueprint('cases', __name__)
 
@@ -548,20 +549,21 @@ def submit_case():
                 'error',
             )
             return render_template('submit_case.html', form=form)
-        triage_group = Group.query.filter_by(name='Triage').first()
         case = Case(
             title=form.title.data,
             description=form.description.data,
             case_type=form.case_type.data,
             category=form.category.data,
             user_id=current_user.id,
-            assignment_group_id=triage_group.id if triage_group else None,
             state_id=form.state_id.data if current_user.is_staff and form.state_id.data else (new_state.id if new_state else None),
             submitted_for=form.submitted_for.data,
             # F4: default to Medium (P3) when not chosen or invalid.
             priority=form.priority.data if form.priority.data in Case.PRIORITY_LEVELS else Case.PRIORITY_DEFAULT,
         )
         db.session.add(case)
+        db.session.flush()
+        # H6: route by configurable rules instead of a literal Triage group.
+        apply_routing(case, overwrite=True, actor=current_user)
         db.session.commit()
         if case.assignment_group_id:
             start_ola(case)
@@ -1445,6 +1447,14 @@ def import_cases():
             status=status,
         )
         db.session.add(case)
+        db.session.flush()
+        # H6: explicit CSV assignments win; routing rules only fill blanks.
+        if group is None or assignee is None:
+            apply_routing(case, overwrite=False, actor=current_user)
+            group = (Group.query.get(case.assignment_group_id)
+                     if case.assignment_group_id else None)
+            assignee = (User.query.get(case.assigned_to_id)
+                        if case.assigned_to_id else None)
         db.session.commit()
         if group:
             start_ola(case)

@@ -160,6 +160,42 @@ class CaseCategory(db.Model):
         return f'<CaseCategory {self.name}>'
 
 
+class RoutingRule(db.Model):
+    """H6: configurable submission routing.
+
+    Every criterion is optional; NULL matches any value. Among matching rules
+    the lowest ``precedence`` wins, then the most specific rule (most criteria
+    set), then the oldest rule id. A rule with no criteria acts as a catch-all
+    fallback. Explicit CSV import values override routing.
+    """
+
+    __tablename__ = 'routing_rule'
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(100), nullable=False, unique=True)
+    case_type = db.Column(db.String(100), nullable=True)
+    category = db.Column(db.String(100), nullable=True)
+    priority = db.Column(db.String(4), nullable=True)
+    submitter_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
+    group_id = db.Column(db.Integer, db.ForeignKey('group.id'), nullable=True)
+    assignee_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
+    precedence = db.Column(db.Integer, nullable=False, default=100,
+                           server_default='100')
+    enabled = db.Column(db.Boolean, nullable=False, default=True,
+                        server_default='1')
+
+    submitter = db.relationship('User', foreign_keys=[submitter_id])
+    group = db.relationship('Group', foreign_keys=[group_id])
+    assignee = db.relationship('User', foreign_keys=[assignee_id])
+
+    def specificity(self):
+        return sum(v is not None and v != '' for v in (
+            self.case_type, self.category, self.priority, self.submitter_id))
+
+    def __repr__(self):
+        return f'<RoutingRule {self.name}>'
+
+
 class Case(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     title = db.Column(db.String(200), nullable=False)
@@ -188,6 +224,9 @@ class Case(db.Model):
     # F4: P1-P5 triage priority (P1 highest). NULL for cases created before this
     # field existed; new cases default to P3 (Medium) at submit time.
     priority = db.Column(db.String(4), nullable=True)
+    # H6: routing rule that assigned this case's group/assignee at creation.
+    routing_rule_id = db.Column(db.Integer, db.ForeignKey('routing_rule.id'),
+                                nullable=True)
 
     # F4: triage priority levels, ordered highest -> lowest for sorting/labels.
     PRIORITY_LEVELS = ['P1', 'P2', 'P3', 'P4', 'P5']
@@ -223,6 +262,7 @@ class Case(db.Model):
     deleted_at = db.Column(db.DateTime, nullable=True)
 
     state = db.relationship('CaseState', foreign_keys=[state_id])
+    routing_rule = db.relationship('RoutingRule', foreign_keys=[routing_rule_id])
     assignment_group = db.relationship('Group', foreign_keys=[assignment_group_id])
     assigned_to = db.relationship('User', foreign_keys=[assigned_to_id], back_populates='assigned_cases')
     user = db.relationship('User', back_populates='cases', foreign_keys=[user_id])

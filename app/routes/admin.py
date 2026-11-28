@@ -7,8 +7,8 @@ from flask_login import login_required, current_user
 from app import db, crypto
 from app.audit import log_audit
 from app.csv_utils import csv_response
-from app.models import User, Group, Case, CaseState, CaseType, CaseCategory, OrgSetting
-from app.forms import GroupForm, UserGroupForm, CaseStateForm, AdminPasswordResetForm, CaseTypeForm, CaseCategoryForm, AdminEditUserForm, AdminCreateUserForm, OrgSettingsForm
+from app.models import User, Group, Case, CaseState, CaseType, CaseCategory, OrgSetting, RoutingRule
+from app.forms import GroupForm, UserGroupForm, CaseStateForm, AdminPasswordResetForm, CaseTypeForm, CaseCategoryForm, AdminEditUserForm, AdminCreateUserForm, OrgSettingsForm, RoutingRuleForm
 
 admin_bp = Blueprint('admin', __name__, url_prefix='/admin')
 
@@ -428,6 +428,126 @@ def toggle_state(state_id):
               details=f'name="{state.name}" hidden={state.hidden}')
     flash(f'State "{state.name}" is now {status}')
     return redirect(url_for('admin.list_states'))
+
+
+# ---- Routing Rules (H6) ----
+
+
+def _routing_form_choices(form, rule=None):
+    users = [(0, 'Any')] + [(u.id, u.username) for u in
+                            User.query.order_by(User.username).all()]
+    groups = [(0, 'None')] + [(g.id, g.name) for g in
+                              Group.query.order_by(Group.name).all()]
+    form.submitter_id.choices = users
+    form.assignee_id.choices = users
+    form.group_id.choices = groups
+    if rule is not None:
+        form.submitter_id.data = rule.submitter_id or 0
+        form.assignee_id.data = rule.assignee_id or 0
+        form.group_id.data = rule.group_id or 0
+    return form
+
+
+def _routing_form_values(form):
+    return {
+        'name': form.name.data.strip(),
+        'case_type': form.case_type.data.strip() or None,
+        'category': form.category.data.strip() or None,
+        'priority': form.priority.data or None,
+        'submitter_id': form.submitter_id.data or None,
+        'group_id': form.group_id.data or None,
+        'assignee_id': form.assignee_id.data or None,
+        'precedence': form.precedence.data,
+        'enabled': bool(form.enabled.data),
+    }
+
+
+@admin_bp.route('/routing')
+@login_required
+@admin_required
+def list_routing_rules():
+    rules = RoutingRule.query.order_by(
+        RoutingRule.precedence, RoutingRule.id).all()
+    return render_template('admin/routing.html', rules=rules)
+
+
+@admin_bp.route('/routing/create', methods=['GET', 'POST'])
+@login_required
+@admin_required
+def create_routing_rule():
+    form = _routing_form_choices(RoutingRuleForm())
+    if form.validate_on_submit():
+        values = _routing_form_values(form)
+        if RoutingRule.query.filter_by(name=values['name']).first():
+            flash('A routing rule with that name already exists')
+            return render_template('admin/routing_form.html', form=form,
+                                   title='Create Routing Rule')
+        rule = RoutingRule(**values)
+        db.session.add(rule)
+        db.session.commit()
+        log_audit('routing_rule_create', target_type='RoutingRule',
+                  target_id=rule.id, details=f'name="{rule.name}"')
+        flash(f'Routing rule "{rule.name}" created')
+        return redirect(url_for('admin.list_routing_rules'))
+    return render_template('admin/routing_form.html', form=form,
+                           title='Create Routing Rule')
+
+
+@admin_bp.route('/routing/<int:rule_id>/edit', methods=['GET', 'POST'])
+@login_required
+@admin_required
+def edit_routing_rule(rule_id):
+    rule = RoutingRule.query.get_or_404(rule_id)
+    form = _routing_form_choices(RoutingRuleForm(obj=rule), rule)
+    if form.validate_on_submit():
+        values = _routing_form_values(form)
+        duplicate = RoutingRule.query.filter(
+            RoutingRule.name == values['name'], RoutingRule.id != rule_id).first()
+        if duplicate:
+            flash('A routing rule with that name already exists')
+            return render_template('admin/routing_form.html', form=form,
+                                   title='Edit Routing Rule', rule=rule)
+        for key, value in values.items():
+            setattr(rule, key, value)
+        db.session.commit()
+        log_audit('routing_rule_edit', target_type='RoutingRule',
+                  target_id=rule.id, details=f'name="{rule.name}"')
+        flash('Routing rule updated')
+        return redirect(url_for('admin.list_routing_rules'))
+    return render_template('admin/routing_form.html', form=form,
+                           title='Edit Routing Rule', rule=rule)
+
+
+@admin_bp.route('/routing/<int:rule_id>/toggle', methods=['POST'])
+@login_required
+@admin_required
+def toggle_routing_rule(rule_id):
+    rule = RoutingRule.query.get_or_404(rule_id)
+    rule.enabled = not rule.enabled
+    db.session.commit()
+    log_audit('routing_rule_toggle', target_type='RoutingRule',
+              target_id=rule.id,
+              details=f'name="{rule.name}" enabled={rule.enabled}')
+    flash(f'Routing rule "{rule.name}" is now '
+          f'{"enabled" if rule.enabled else "disabled"}')
+    return redirect(url_for('admin.list_routing_rules'))
+
+
+@admin_bp.route('/routing/<int:rule_id>/delete', methods=['POST'])
+@login_required
+@admin_required
+def delete_routing_rule(rule_id):
+    rule = RoutingRule.query.get_or_404(rule_id)
+    used = Case.query.filter_by(routing_rule_id=rule_id).count()
+    if used:
+        flash(f'Cannot delete "{rule.name}" — {used} case(s) reference it')
+        return redirect(url_for('admin.list_routing_rules'))
+    log_audit('routing_rule_delete', target_type='RoutingRule',
+              target_id=rule.id, details=f'name="{rule.name}"')
+    db.session.delete(rule)
+    db.session.commit()
+    flash('Routing rule deleted')
+    return redirect(url_for('admin.list_routing_rules'))
 
 
 # ---- Case Types ----

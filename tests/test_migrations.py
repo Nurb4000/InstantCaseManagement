@@ -25,12 +25,12 @@ def test_migrations_match_models(app):
         from app.models import (  # noqa: F401  (import for side-effect registration)
             Case, User, Group, OrgSetting, CaseState, CaseType, CaseCategory,
             Attachment, Comment, EmailLog, SLAEvent, OLAEvent, AuditLog,
-            LoginAttempt, KnowledgeArticle, Notification,
+            LoginAttempt, KnowledgeArticle, Notification, RoutingRule,
         )
         models = [Case, User, Group, OrgSetting, CaseState, CaseType,
                   CaseCategory, Attachment, Comment, EmailLog, SLAEvent,
                   OLAEvent, AuditLog, LoginAttempt, KnowledgeArticle,
-                  Notification]
+                  Notification, RoutingRule]
 
         problems = []
         for model in models:

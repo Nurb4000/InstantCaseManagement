@@ -1,7 +1,7 @@
 import re
 from flask_wtf import FlaskForm
-from wtforms import StringField, PasswordField, TextAreaField, SelectField, BooleanField, SelectMultipleField, FloatField, HiddenField
-from wtforms.validators import DataRequired, Email, Length, ValidationError, Optional
+from wtforms import StringField, PasswordField, TextAreaField, SelectField, BooleanField, SelectMultipleField, FloatField, HiddenField, IntegerField
+from wtforms.validators import DataRequired, Email, Length, ValidationError, Optional, NumberRange
 
 # Obvious/common passwords that must never be accepted, regardless of complexity.
 WEAK_PASSWORDS = {
@@ -145,6 +145,22 @@ class AdminPasswordResetForm(FlaskForm):
     def validate_confirm_password(form, field):
         if field.data != form.new_password.data:
             raise ValidationError('Passwords do not match.')
+
+
+class RoutingRuleForm(FlaskForm):
+    """H6: match criteria (blank = wildcard) and routing target."""
+    name = StringField('Rule Name', validators=[DataRequired(), Length(max=100)])
+    case_type = StringField('Case Type', validators=[Optional(), Length(max=100)])
+    category = StringField('Category', validators=[Optional(), Length(max=100)])
+    priority = SelectField('Priority', choices=[('', 'Any')] +
+                           [(p, p) for p in ('P1', 'P2', 'P3', 'P4', 'P5')])
+    submitter_id = SelectField('Submitter', coerce=int, choices=[], validators=[Optional()])
+    group_id = SelectField('Route to Group', coerce=int, choices=[], validators=[Optional()])
+    assignee_id = SelectField('Assign To', coerce=int, choices=[], validators=[Optional()])
+    precedence = IntegerField('Precedence (lower wins)',
+                              validators=[NumberRange(min=0, max=9999)],
+                              default=100)
+    enabled = BooleanField('Enabled', default=True)
 
 
 class CaseStateForm(FlaskForm):

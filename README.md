@@ -10,12 +10,13 @@ Gunicorn is supported for larger installs; see [Deployment](#deployment).
 | Area | What it does |
 |---|---|
 | Accounts | Signups (optionally disabled), manual user creation, staff/admin roles, group memberships, progressive CAPTCHA and login throttling, TOTP two-factor auth, forced password change after an admin reset |
-| Cases | Submit, assign, transfer, take ownership, classify by type/category, track state, private file attachments, comments, email customer, priority P1–P5 with triage-first ordering |
-| Dashboards | Your cases, other staff assignments, unassigned cases in your groups; searchable/sortable/resizable tables |
+| Cases | Submit, assign, transfer, take ownership, classify by type/category, track state, private file attachments, public comments and staff-only internal notes, email customer, priority P1–P5 with triage-first ordering |
+| Routing (H6) | Admin-configurable rules match type/category/priority/submitter to a group and optional assignee; precedence + specificity decide, Triage is the fallback, and the chosen rule is audited |
+| Dashboards | One canonical case list with shared priority/state/SLA/OLA filters and columns; searchable/sortable/resizable tables |
 | SLA / OLA | Business-hours-based resolution timer (SLA) and group pickup timer (OLA), countdown colours, pause/resume, breach events and notifications. **SLA pauses in any state an admin marks "Pause SLA clock" (seeded defaults: "Waiting on Customer", "Waiting on Vendor", "Waiting on Resolution Approval")** |
 | Reporting (F1) | Volume by day/week/month, by group/type/status, resolved-by-agent, SLA compliance, first-response and resolution averages, CSV export |
 | Audit trail (F2) | Administrative and case actions recorded with actor/target/details; filter by action, target, actor and UTC date range, paginated view, CSV export uses the same filters |
-| Notifications (F7) | In-app notification centre with unread nav badge for assignments and SLA/OLA breaches |
+| Notifications (F7) | In-app notification centre with unread nav badge, 10 workflow event types, unread/read/archived filters and case links; per-user channel and event preferences under the account menu |
 | Bulk operations (F9) | Bulk state change, assign, priority, transfer, resolve and delete; CSV import |
 | Soft delete & retention (F5) | Deleted-cases view with restore/purge; configurable automatic retention purge |
 | Duplicate detection (F6) | Warns on near-identical submissions and skips duplicate CSV rows |
