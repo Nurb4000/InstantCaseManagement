@@ -7,9 +7,17 @@
                 <i class="fas fa-comment-dots"></i>
                 {% if current_user.is_staff %}Staff Chat{% else %}Support Chat{% endif %}
             </h2>
-            <button class="btn btn-outline-secondary btn-sm" onclick="clearHistory()">
-                <i class="fas fa-trash-alt"></i> Clear History
-            </button>
+            <div class="d-flex gap-2">
+                {% if current_user.is_admin %}
+                <button class="btn btn-outline-info btn-sm" onclick="checkBackend()">
+                    <i class="fas fa-heartbeat"></i> Check backend
+                </button>
+                <span id="chat-status" class="small text-muted align-self-center"></span>
+                {% endif %}
+                <button class="btn btn-outline-secondary btn-sm" onclick="clearHistory()">
+                    <i class="fas fa-trash-alt"></i> Clear History
+                </button>
+            </div>
         </div>
         <div class="card">
             <div class="card-body p-0 d-flex flex-column" style="height: 65vh;">
@@ -94,6 +102,20 @@
         saveHistory();
         messagesEl.querySelectorAll('.d-flex.mb-3').forEach(el => el.remove());
         welcomeMsg.style.display = '';
+    }
+
+    async function checkBackend() {
+        const statusEl = document.getElementById('chat-status');
+        statusEl.textContent = 'Checking...';
+        try {
+            const resp = await fetch('{{ url_for("chat.chat_health") }}');
+            const data = await resp.json();
+            if (!resp.ok) { statusEl.textContent = data.error || 'Check failed'; return; }
+            const parts = Object.entries(data.backends).map(([k, v]) => `${k}: ${v}`);
+            statusEl.textContent = `${data.model} — ${parts.join(', ')}`;
+        } catch (e) {
+            statusEl.textContent = 'Backend status unavailable';
+        }
     }
 
     function escapeHtml(text) {

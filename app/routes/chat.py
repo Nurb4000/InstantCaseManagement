@@ -1,11 +1,23 @@
+import logging
 import os
-from flask import Blueprint, render_template, request, Response, stream_with_context
-from flask_login import login_required, current_user
-import requests
 
-from app import limiter, csrf, knowledge
+import requests
+from flask import (Blueprint, Response, jsonify, render_template, request,
+                   stream_with_context)
+from flask_login import current_user, login_required
+
+from app import csrf, knowledge, limiter
 
 chat_bp = Blueprint('chat', __name__)
+logger = logging.getLogger(__name__)
+
+
+def _env_int(name, default, minimum=1, maximum=3600):
+    """M14: read a bounded tuning knob from the environment."""
+    try:
+        return max(minimum, min(maximum, int(os.environ.get(name, default))))
+    except (TypeError, ValueError):
+        return default
 
 
 # S5 — Why these endpoints are @csrf.exempt (documented tradeoff)
@@ -27,16 +39,48 @@ chat_bp = Blueprint('chat', __name__)
 # switch the client to an explicit token. For an internal, authenticated tool
 # the current posture is a reasonable risk/reward balance.
 
-LLAMA_CPP_USER_URL = os.environ.get('LLAMA_CPP_USER_URL', 'http://10.0.1.27:8080/v1/chat/completions')
-LLAMA_CPP_STAFF_URL = os.environ.get('LLAMA_CPP_STAFF_URL', 'http://10.0.1.28:8080/v1/chat/completions')
-CHAT_USER_SYSTEM_PROMPT = os.environ.get(
-    'CHAT_USER_SYSTEM_PROMPT',
-    'You are a helpful support assistant for end users. Answer questions clearly and concisely.'
-)
-CHAT_STAFF_SYSTEM_PROMPT = os.environ.get(
-    'CHAT_STAFF_SYSTEM_PROMPT',
-    'You are an expert technical support analyst for staff members. Provide detailed technical guidance for case management.'
-)
+def _chat_config():
+    """M14: resolve chat settings at request time so config changes need no
+    code edit/restart and tests can patch the environment safely."""
+    env = os.environ
+    return {
+        'user_url': env.get('LLAMA_CPP_USER_URL', 'http://127.0.0.1:8080/v1/chat/completions'),
+        'staff_url': env.get('LLAMA_CPP_STAFF_URL', 'http://127.0.0.1:8080/v1/chat/completions'),
+        'user_prompt': env.get(
+            'CHAT_USER_SYSTEM_PROMPT',
+            'You are a helpful support assistant for end users. Answer questions clearly and concisely.'),
+        'staff_prompt': env.get(
+            'CHAT_STAFF_SYSTEM_PROMPT',
+            'You are an expert technical support analyst for staff members. Provide detailed technical guidance for case management.'),
+        'model': env.get('CHAT_MODEL', 'local-model'),
+        'temperature': _env_int('CHAT_TEMPERATURE', 7, 0, 20) / 10,
+        'max_tokens': _env_int('CHAT_MAX_TOKENS', 1024),
+        'timeout': _env_int('CHAT_TIMEOUT_S', 30),
+    }
+
+
+@chat_bp.route('/chat/health')
+@login_required
+def chat_health():
+    """M14: admin-only, sanitized backend probe (no credentials or raw errors)."""
+    if not current_user.is_admin:
+        return {'error': 'Admin access required'}, 403
+    config = _chat_config()
+    status = {}
+    for name in ('user', 'staff'):
+        url = config[f'{name}_url']
+        try:
+            resp = requests.get(url.rsplit('/', 1)[0] + '/health', timeout=5)
+            status[name] = 'available' if resp.ok else f'backend HTTP {resp.status_code}'
+        except requests.exceptions.RequestException:
+            status[name] = 'unavailable'
+    return jsonify({
+        'configured': bool(config['user_url'] and config['staff_url']),
+        'model': config['model'],
+        'temperature': config['temperature'],
+        'max_tokens': config['max_tokens'],
+        'backends': status,
+    })
 
 
 @chat_bp.route('/chat')
@@ -52,8 +96,9 @@ def chat_page():
 def chat_user():
     if current_user.is_staff:
         return {'error': 'Staff must use the staff chat endpoint'}, 403
-    return _proxy_chat(LLAMA_CPP_USER_URL, CHAT_USER_SYSTEM_PROMPT,
-                       include_cases=False)
+    config = _chat_config()
+    return _proxy_chat(config['user_url'], config['user_prompt'],
+                       config, include_cases=False)
 
 
 @chat_bp.route('/chat/staff', methods=['POST'])
@@ -63,8 +108,9 @@ def chat_user():
 def chat_staff():
     if not current_user.is_staff:
         return {'error': 'Only staff can use the staff chat endpoint'}, 403
-    return _proxy_chat(LLAMA_CPP_STAFF_URL, CHAT_STAFF_SYSTEM_PROMPT,
-                       include_cases=True)
+    config = _chat_config()
+    return _proxy_chat(config['staff_url'], config['staff_prompt'],
+                       config, include_cases=True)
 
 
 def _last_user_message(messages):
@@ -77,7 +123,7 @@ def _last_user_message(messages):
     return ''
 
 
-def _proxy_chat(llama_url, system_prompt, *, include_cases=False):
+def _proxy_chat(llama_url, system_prompt, config, *, include_cases=False):
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return {'error': 'Invalid or missing JSON body'}, 400
@@ -99,7 +145,9 @@ def _proxy_chat(llama_url, system_prompt, *, include_cases=False):
     payload = {
         'messages': full_messages,
         'stream': True,
-        'temperature': 0.7,
+        'model': config['model'],
+        'temperature': config['temperature'],
+        'max_tokens': config['max_tokens'],
     }
 
     def generate():
@@ -108,17 +156,26 @@ def _proxy_chat(llama_url, system_prompt, *, include_cases=False):
                 llama_url,
                 json=payload,
                 stream=True,
-                timeout=30,
+                timeout=config['timeout'],
             )
+            # M14: never stream a non-200 backend page (401/500 HTML) as chat
+            # output; surface only a sanitized status to the browser.
+            if not resp.ok:
+                logger.warning('Chat backend returned HTTP %s', resp.status_code)
+                yield ('data: {"error": "AI backend returned HTTP '
+                       f'{resp.status_code}"}}\n\n')
+                return
             for line in resp.iter_lines(decode_unicode=True):
                 if line:
                     yield line + '\n'
         except requests.exceptions.ConnectionError:
-            yield f'data: {{"error": "Unable to connect to the AI backend"}}\n\n'
+            yield 'data: {"error": "Unable to connect to the AI backend"}\n\n'
         except requests.exceptions.Timeout:
-            yield f'data: {{"error": "AI backend request timed out"}}\n\n'
-        except Exception as e:
-            yield f'data: {{"error": "An error occurred: {str(e)}"}}\n\n'
+            yield 'data: {"error": "AI backend request timed out"}\n\n'
+        except requests.exceptions.RequestException:
+            # M14: log details server-side, never expose str(e) to clients.
+            logger.exception('Chat backend request failed')
+            yield 'data: {"error": "AI backend request failed"}\n\n'
 
     return Response(
         stream_with_context(generate()),

@@ -255,6 +255,9 @@ def test_search_rank_prefers_title_match(app):
 
 
 class _FakeResponse:
+    ok = True
+    status_code = 200
+
     def iter_lines(self, decode_unicode=False):
         return iter([
             'data: {"choices":[{"delta":{"content":"grounded"}}]}',
