@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <h2>CSV Import Preview</h2>
+    <a href="{{ url_for('cases.import_cases') }}" class="btn btn-outline-secondary">Cancel</a>
+</div>
+<p>Dry run only — nothing has been created yet. {{ create_count }} row(s) will be
+    imported; {{ skip_count }} will be skipped.</p>
+
+{% if plan %}
+    <div class="table-responsive mb-4">
+        <table class="table table-dark table-hover">
+            <thead><tr><th>Line</th><th>Title</th><th>Result</th><th>Details</th></tr></thead>
+            <tbody>
+                {% for item in plan %}
+                <tr>
+                    <td>{{ item.line }}</td>
+                    <td>{{ item.title }}</td>
+                    <td><span class="badge bg-{{ 'success' if item.action == 'create' else 'warning' }}">
+                        {{ 'Create' if item.action == 'create' else 'Skip' }}</span></td>
+                    <td><small>{{ item.detail }}</small></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+{% endif %}
+
+<form method="POST" action="{{ url_for('cases.import_cases') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="import_text" value="{{ encoded }}">
+    <input type="hidden" name="confirm_import" value="1">
+    <button type="submit" class="btn btn-primary">Confirm import</button>
+    <a href="{{ url_for('cases.import_cases') }}" class="btn btn-secondary">Upload a different file</a>
+</form>
+{% endblock %}

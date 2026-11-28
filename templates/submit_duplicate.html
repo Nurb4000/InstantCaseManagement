@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-md-10">
+        <div class="card border-warning mb-4">
+            <div class="card-header bg-warning text-dark">
+                <h3><i class="fas fa-copy"></i> Possible duplicates</h3>
+            </div>
+            <div class="card-body">
+                <p>These existing cases look similar to your submission. Open one to
+                    check whether it already covers your request.</p>
+                <ul class="list-group mb-3">
+                    {% for dup in duplicates %}
+                    <li class="list-group-item d-flex justify-content-between align-items-center">
+                        <div>
+                            <a href="{{ url_for('cases.view_case', case_id=dup.id) }}">
+                                #{{ dup.id }} — {{ dup.title }}
+                            </a>
+                            <small class="d-block text-muted">
+                                {{ dup.status }} · {{ dup.created_date | local_fmt if dup.created_date else 'unknown date' }}
+                            </small>
+                        </div>
+                        <span class="badge bg-secondary">{{ dup.submitted_for or dup.user.username }}</span>
+                    </li>
+                    {% endfor %}
+                </ul>
+                <p class="text-muted mb-3">If this is a genuine new request, explain why it
+                    is separate. Staff can review the link or merge the cases later.</p>
+                <form method="POST">
+                    {# Preserve every validated field from the original submission. #}
+                    {% for field in form %}{{ field(type='hidden') }}{% endfor %}
+                    <input type="hidden" name="confirm_duplicate" value="1">
+                    <div class="mb-3">
+                        <label class="form-label" for="duplicate_reason">Reason this is not a duplicate</label>
+                        <textarea class="form-control" id="duplicate_reason"
+                                  name="duplicate_reason" rows="3">{{ request.form.get('duplicate_reason', '') }}</textarea>
+                    </div>
+                    <button type="submit" class="btn btn-warning">Create anyway</button>
+                    <a href="{{ url_for('cases.submit_case') }}" class="btn btn-secondary">Edit submission</a>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

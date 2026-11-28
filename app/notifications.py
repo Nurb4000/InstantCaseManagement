@@ -10,7 +10,7 @@ from app.models import Notification
 EVENT_TYPES = (
     'assigned', 'group_assigned', 'import_assigned',
     'sla_breach', 'ola_breach',
-    'comment', 'resolved', 'reopened', 'transferred', 'state_changed',
+    'comment', 'resolved', 'reopened', 'transferred', 'state_changed', 'merged',
 )
 EVENT_LABELS = {
     'assigned': 'Case assigned',
@@ -23,6 +23,7 @@ EVENT_LABELS = {
     'reopened': 'Reopened',
     'transferred': 'Transferred',
     'state_changed': 'State changed',
+    'merged': 'Duplicate merged',
 }
 
 

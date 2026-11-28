@@ -1,3 +1,4 @@
+import base64
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -8,11 +9,13 @@ from flask import Blueprint, render_template, request, redirect, url_for, flash,
 from flask_login import login_required, current_user
 from werkzeug.utils import secure_filename
 
-from sqlalchemy import or_
+from sqlalchemy import or_, case as sql_case
 
 from app import db
 from app.csv_utils import csv_response
-from app.models import Case, Comment, Attachment, User, Group, CaseState, CaseType, CaseCategory, OLAEvent, Notification
+from app.models import (Case, Comment, Attachment, User, Group, CaseState,
+                        CaseType, CaseCategory, OLAEvent, SLAEvent,
+                        EmailLog, Notification, AuditLog)
 from app.forms import CaseForm, CommentForm, AssignForm, EditCaseForm
 from app.ola import start_ola, stop_ola, restart_ola, update_ola, get_ola_elapsed, get_ola_remaining_hours
 from app.sla import start_sla, stop_sla, pause_sla, resume_sla, recalculate_sla, update_sla, get_sla_color, get_sla_pct, get_sla_remaining_hours
@@ -146,21 +149,69 @@ def _looks_duplicate(a_norm, b_norm, ratio_threshold, jaccard_threshold):
             and _jaccard(a_norm, b_norm) >= jaccard_threshold)
 
 
-def _find_duplicate_case(title, description):
-    """Return the first active (non-deleted) case that is a near-duplicate of the
-    given title/description, or None. Checked before commit so fresh duplicates
-    are caught as they are created (works for both single submit and bulk import).
+# M2: narrow candidates with indexed status/date columns and token LIKE
+# predicates before running the O(n) similarity checks. Only a bounded slice of
+# the newest, still-active candidates is compared instead of the whole table.
+_F6_LOOKBACK_DAYS = int(os.environ.get('DUPLICATE_LOOKBACK_DAYS', '365'))
+_F6_MAX_CANDIDATES = 250
+_F6_STOPWORDS = {
+    'the', 'and', 'for', 'with', 'that', 'this', 'from', 'have', 'will',
+    'not', 'you', 'are', 'was', 'were', 'its', 'our', 'your', 'when',
+    'into', 'please', 'about', 'there', 'their', 'has', 'had', 'can',
+}
+
+
+def _candidate_tokens(title, description):
+    """Discriminating tokens used to pull a small candidate set from the DB."""
+    tokens = set(_norm_text(title).split()) | set(_norm_text(description).split())
+    tokens = {t for t in tokens if len(t) >= 4 and t not in _F6_STOPWORDS}
+    return sorted(tokens, key=lambda t: (-len(t), t))[:8]
+
+
+def _duplicate_candidates(title, description):
+    """Active cases that share a token with the new submission.
+
+    The date/status filters and token predicates are index-friendly; the
+    fuzzy comparisons below only run over this small result set.
     """
+    tokens = _candidate_tokens(title, description)
+    if not tokens:
+        return []
+    query = _live(Case.query).filter(or_(
+        Case.created_date.is_(None),
+        Case.created_date >= datetime.utcnow() - timedelta(days=_F6_LOOKBACK_DAYS),
+    ))
+    predicates = []
+    for token in tokens:
+        pattern = f'%{token}%'
+        predicates.extend((Case.title.ilike(pattern),
+                           Case.description.ilike(pattern)))
+    return query.filter(or_(*predicates)).order_by(
+        sql_case((Case.status == 'resolved', 1), else_=0),
+        Case.created_date.desc(),
+    ).limit(_F6_MAX_CANDIDATES).all()
+
+
+def _find_duplicate_cases(title, description):
+    """All active near-duplicates of the given title/description (M2)."""
     n_title = _norm_text(title)
     n_desc = _norm_text(description)
-    for case in _live(Case.query).all():
+    matches = []
+    for case in _duplicate_candidates(title, description):
         c_title = _norm_text(case.title)
         if n_title and _looks_duplicate(n_title, c_title, _F6_TITLE_RATIO, _F6_TITLE_JACCARD):
-            return case
+            matches.append(case)
+            continue
         n_desc_existing = _norm_text(case.description or '')
         if n_desc and n_desc_existing and _looks_duplicate(n_desc, n_desc_existing, _F6_DESC_RATIO, _F6_DESC_JACCARD):
-            return case
-    return None
+            matches.append(case)
+    return matches
+
+
+def _find_duplicate_case(title, description):
+    """Backwards-compatible first-match helper used by the import path."""
+    matches = _find_duplicate_cases(title, description)
+    return matches[0] if matches else None
 
 
 def _load_case(case_id):
@@ -540,15 +591,25 @@ def submit_case():
     if not form.submitted_for.data:
         form.submitted_for.data = current_user.username
     if form.validate_on_submit():
-        # F6: block near-duplicate submissions; point the user at the existing case.
-        dup = _find_duplicate_case(form.title.data, form.description.data)
-        if dup is not None:
+        # F6/M2: surface possible duplicates with links, then let the submitter
+        # explicitly override with a reason. The override keeps a link back to
+        # the case it resembles so staff can review or merge it later.
+        duplicates = _find_duplicate_cases(form.title.data, form.description.data)
+        confirmed = request.form.get('confirm_duplicate') == '1'
+        if duplicates and not confirmed:
             flash(
-                f'A nearly identical case already exists — "{dup.title}" (#{dup.id}). '
-                f'Review it instead of creating a duplicate.',
+                f'A nearly identical case already exists — "{duplicates[0].title}" '
+                f'(#{duplicates[0].id}). Review it, or explain why this is a '
+                f'separate request before creating it anyway.',
                 'error',
             )
-            return render_template('submit_case.html', form=form)
+            return render_template('submit_duplicate.html', form=form,
+                                   duplicates=duplicates)
+        reason = (request.form.get('duplicate_reason') or '').strip() if duplicates else ''
+        if duplicates and not reason:
+            flash('A reason is required to submit a possible duplicate', 'error')
+            return render_template('submit_duplicate.html', form=form,
+                                   duplicates=duplicates)
         case = Case(
             title=form.title.data,
             description=form.description.data,
@@ -559,9 +620,14 @@ def submit_case():
             submitted_for=form.submitted_for.data,
             # F4: default to Medium (P3) when not chosen or invalid.
             priority=form.priority.data if form.priority.data in Case.PRIORITY_LEVELS else Case.PRIORITY_DEFAULT,
+            duplicate_of_id=duplicates[0].id if duplicates else None,
         )
         db.session.add(case)
         db.session.flush()
+        if duplicates:
+            log_audit('duplicate_override', target_type='Case', target_id=case.id,
+                      details=f'possible_duplicate_id={duplicates[0].id} '
+                              f'reason="{reason}" by={current_user.username}')
         # H6: route by configurable rules instead of a literal Triage group.
         apply_routing(case, overwrite=True, actor=current_user)
         db.session.commit()
@@ -947,6 +1013,73 @@ def transfer_case(case_id):
     if not transfer_notify_ok:
         flash('Case transferred, but the notification email could not be sent (SMTP error).', 'error')
     return redirect(url_for('cases.view_case', case_id=case_id))
+
+
+@cases_bp.route('/case/<int:case_id>/merge', methods=['POST'])
+@login_required
+def merge_duplicate(case_id):
+    """M2: merge a flagged duplicate into this case, keeping all its history."""
+    if not current_user.is_staff:
+        flash('Access denied')
+        return redirect(url_for('cases.dashboard'))
+    primary = _load_case(case_id)
+    duplicate_id = request.form.get('duplicate_id', type=int)
+    reason = (request.form.get('merge_reason') or '').strip()
+    if not duplicate_id or duplicate_id == primary.id:
+        flash('Select a different case to merge')
+        return redirect(url_for('cases.view_case', case_id=case_id))
+    if not reason:
+        flash('A reason is required to merge cases')
+        return redirect(url_for('cases.view_case', case_id=case_id))
+    duplicate = _load_case(duplicate_id)
+    if not current_user.is_admin:
+        allowed = set(user_group_ids(current_user))
+        def _may_merge(c):
+            return (c.assignment_group_id in allowed or
+                    c.user_id == current_user.id)
+        if not (_may_merge(primary) and _may_merge(duplicate)):
+            flash('You can only merge cases in your groups')
+            return redirect(url_for('cases.view_case', case_id=case_id))
+
+    # Files are stored under UUIDs, so only the DB ownership needs to move.
+    for model in (Comment, Attachment, OLAEvent, SLAEvent, EmailLog,
+                  Notification):
+        model.query.filter_by(case_id=duplicate.id).update(
+            {'case_id': primary.id}, synchronize_session=False)
+    # Keep any further overrides pointing at the surviving case.
+    Case.query.filter_by(duplicate_of_id=duplicate.id).update(
+        {'duplicate_of_id': primary.id}, synchronize_session=False)
+    duplicate.duplicate_of_id = primary.id
+    duplicate.deleted_at = datetime.utcnow()
+    db.session.commit()
+    log_audit('case_merge', target_type='Case', target_id=primary.id,
+              details=f'merged_case_id={duplicate.id} reason="{reason}" '
+                      f'by={current_user.username}')
+    create_notification(
+        primary, primary.user, 'merged',
+        f'Case #{duplicate.id} merged into #{primary.id}',
+        f'The duplicate case was merged with this one: {reason}')
+    flash(f'Case #{duplicate.id} merged into #{primary.id}')
+    return redirect(url_for('cases.view_case', case_id=case_id))
+
+
+@cases_bp.route('/admin/cases/duplicates')
+@login_required
+def duplicate_review():
+    """M2: staff queue of submissions deliberately kept as separate cases."""
+    if not current_user.is_staff:
+        flash('Access denied')
+        return redirect(url_for('cases.dashboard'))
+    overrides = _live(Case.query).filter(
+        Case.duplicate_of_id.isnot(None)).order_by(Case.created_date.desc()).all()
+    reasons = {}
+    for override in overrides:
+        audit = AuditLog.query.filter_by(
+            action='duplicate_override', target_id=override.id).order_by(
+                AuditLog.timestamp.desc()).first()
+        reasons[override.id] = audit.details if audit else ''
+    return render_template('admin/duplicates.html', overrides=overrides,
+                           reasons=reasons)
 
 
 @cases_bp.route('/upload_attachment/<int:case_id>', methods=['POST'])
@@ -1373,53 +1506,67 @@ def purge_cases_route():
     return redirect(url_for('cases.list_deleted_cases'))
 
 
-@cases_bp.route('/admin/cases/import', methods=['GET', 'POST'])
-@login_required
-def import_cases():
-    """F9: import cases from a CSV file."""
-    if not current_user.is_admin:
-        flash('Access denied')
-        return redirect(url_for('cases.dashboard'))
-
-    if request.method == 'GET':
-        return render_template('admin/import_cases.html')
-
-    if 'file' not in request.files:
-        flash('No file selected')
-        return redirect(url_for('cases.import_cases'))
-    file = request.files['file']
-    if file.filename == '':
-        flash('No file selected')
-        return redirect(url_for('cases.import_cases'))
-    if not file.filename.endswith('.csv'):
-        flash('Only CSV files are accepted')
-        return redirect(url_for('cases.import_cases'))
-
-    text = file.read().decode('utf-8-sig')
+def _import_rows(text):
     reader = csv.DictReader(StringIO(text))
-    rows = [r for r in reader if any((v or '').strip() for v in r.values())]
+    return [r for r in reader if any((v or '').strip() for v in r.values())]
 
-    created = skipped = 0
-    errors = []
+
+def _import_plan(rows):
+    """M2: dry-run every row; no writes, so the same plan powers preview/import."""
+    plan = []
+    seen = []  # earlier rows in this file (not yet committed) for intra-file dupes
     for idx, row in enumerate(rows, start=2):  # line 2 (header is line 1)
         title = (row.get('Title') or '').strip()
         description = (row.get('Description') or '').strip()
         if not title or not description:
-            skipped += 1
-            errors.append(f'Line {idx}: Title and Description are required')
+            plan.append({'line': idx, 'title': title or '(untitled)',
+                         'action': 'skip', 'detail': 'Title and Description are required'})
             continue
 
-        # F6: skip rows that duplicate an existing (or earlier in this import) case.
         dup = _find_duplicate_case(title, description)
         if dup is not None:
-            skipped += 1
-            errors.append(f'Line {idx}: near-duplicate of existing case #{dup.id} ("{dup.title}") — skipped')
+            plan.append({'line': idx, 'title': title, 'action': 'skip',
+                         'detail': f'near-duplicate of existing case #{dup.id} '
+                                   f'("{dup.title}")'})
             continue
+        n_title, n_desc = _norm_text(title), _norm_text(description)
+        previous = next((s for s in seen if (
+            (n_title and _looks_duplicate(n_title, s['title'],
+                                          _F6_TITLE_RATIO, _F6_TITLE_JACCARD)) or
+            (n_desc and s['desc'] and _looks_duplicate(
+                n_desc, s['desc'], _F6_DESC_RATIO, _F6_DESC_JACCARD)))), None)
+        if previous:
+            plan.append({'line': idx, 'title': title, 'action': 'skip',
+                         'detail': f'near-duplicate of line {previous["line"]} '
+                                   f'in this import'})
+            continue
+        seen.append({'line': idx, 'title': n_title, 'desc': n_desc})
 
         submitter = _resolve_user(row.get('Submitted By'))
         if submitter is None:
+            plan.append({'line': idx, 'title': title, 'action': 'skip',
+                         'detail': f'submitter "{row.get("Submitted By")}" not found'})
+            continue
+        plan.append({'line': idx, 'title': title, 'action': 'create',
+                     'detail': f'submitter={submitter.username}',
+                     'row': row, 'submitter_id': submitter.id})
+    return plan
+
+
+def _execute_import_plan(plan, actor):
+    """Apply a previously previewed import plan (M2)."""
+    created, skipped, errors = 0, 0, []
+    for item in plan:
+        if item['action'] != 'create':
             skipped += 1
-            errors.append(f'Line {idx}: submitter "{row.get("Submitted By")}" not found')
+            errors.append(f'Line {item["line"]}: {item["detail"]} — skipped')
+            continue
+        row = item['row']
+        title, description = item['title'], (row.get('Description') or '').strip()
+        submitter = User.query.get(item['submitter_id'])
+        if submitter is None:
+            skipped += 1
+            errors.append(f'Line {item["line"]}: submitter no longer exists — skipped')
             continue
 
         # Case.case_type / Case.category are name columns; resolve-or-create
@@ -1450,7 +1597,7 @@ def import_cases():
         db.session.flush()
         # H6: explicit CSV assignments win; routing rules only fill blanks.
         if group is None or assignee is None:
-            apply_routing(case, overwrite=False, actor=current_user)
+            apply_routing(case, overwrite=False, actor=actor)
             group = (Group.query.get(case.assignment_group_id)
                      if case.assignment_group_id else None)
             assignee = (User.query.get(case.assigned_to_id)
@@ -1474,7 +1621,58 @@ def import_cases():
         log_audit('case_import', target_type='Case', target_id=case.id,
                   details=f'name="{title}" type={case_type or "none"}')
         created += 1
+    return created, skipped, errors
 
+
+def _uploaded_csv_text():
+    """Read/validate the uploaded CSV, returning None after flashing an error."""
+    if 'file' not in request.files:
+        flash('No file selected')
+        return None
+    file = request.files['file']
+    if file.filename == '':
+        flash('No file selected')
+        return None
+    if not file.filename.endswith('.csv'):
+        flash('Only CSV files are accepted')
+        return None
+    return file.read().decode('utf-8-sig')
+
+
+@cases_bp.route('/admin/cases/import', methods=['GET', 'POST'])
+@login_required
+def import_cases():
+    """F9/M2: import cases from CSV with a dry-run report before committing."""
+    if not current_user.is_admin:
+        flash('Access denied')
+        return redirect(url_for('cases.dashboard'))
+
+    if request.method == 'GET':
+        return render_template('admin/import_cases.html')
+
+    if request.form.get('confirm_import'):
+        try:
+            text = base64.b64decode(
+                request.form.get('import_text', '').encode()).decode('utf-8')
+        except Exception:
+            text = ''
+        if not text:
+            flash('Import preview expired; upload the CSV again', 'error')
+            return redirect(url_for('cases.import_cases'))
+    else:
+        text = _uploaded_csv_text()
+        if text is None:
+            return redirect(url_for('cases.import_cases'))
+
+    plan = _import_plan(_import_rows(text))
+    if request.form.get('preview'):
+        return render_template(
+            'admin/import_preview.html', plan=plan,
+            encoded=base64.b64encode(text.encode()).decode('utf-8'),
+            create_count=sum(1 for p in plan if p['action'] == 'create'),
+            skip_count=sum(1 for p in plan if p['action'] == 'skip'))
+
+    created, skipped, errors = _execute_import_plan(plan, current_user)
     flash(f'Imported {created} case(s); skipped {skipped}')
     for err in errors[:20]:
         flash(err, 'error')

@@ -233,6 +233,17 @@ class Case(db.Model):
     # H6: routing rule that assigned this case's group/assignee at creation.
     routing_rule_id = db.Column(db.Integer, db.ForeignKey('routing_rule.id'),
                                 nullable=True)
+    # M2: link a recurrence/override to the case it resembles so staff can
+    # review or merge duplicates instead of silently blocking submission.
+    duplicate_of_id = db.Column(db.Integer, db.ForeignKey('case.id'),
+                                nullable=True)
+
+    # M2: indexed candidate narrowing for duplicate detection, plus a fast
+    # lookup of overrides that need staff review/merge.
+    __table_args__ = (
+        db.Index('ix_case_status_created_date', 'status', 'created_date'),
+        db.Index('ix_case_duplicate_of_id', 'duplicate_of_id'),
+    )
 
     # F4: triage priority levels, ordered highest -> lowest for sorting/labels.
     PRIORITY_LEVELS = ['P1', 'P2', 'P3', 'P4', 'P5']
@@ -269,6 +280,9 @@ class Case(db.Model):
 
     state = db.relationship('CaseState', foreign_keys=[state_id])
     routing_rule = db.relationship('RoutingRule', foreign_keys=[routing_rule_id])
+    duplicate_of = db.relationship(
+        'Case', remote_side=[id], foreign_keys=[duplicate_of_id],
+        backref=db.backref('duplicates', lazy='select'))
     assignment_group = db.relationship('Group', foreign_keys=[assignment_group_id])
     assigned_to = db.relationship('User', foreign_keys=[assigned_to_id], back_populates='assigned_cases')
     user = db.relationship('User', back_populates='cases', foreign_keys=[user_id])

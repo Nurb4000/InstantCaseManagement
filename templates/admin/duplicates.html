@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <h2>Duplicate Review</h2>
+    <a href="{{ url_for('cases.all_cases') }}" class="btn btn-outline-secondary">All cases</a>
+</div>
+<p class="text-muted">Cases submitted anyway after a possible-duplicate warning. Review the
+    reason and merge the recurrence into the original when they describe the same issue.</p>
+
+{% if overrides %}
+    <div class="table-responsive">
+        <table class="table table-dark table-hover">
+            <thead>
+                <tr><th>Case</th><th>Possible original</th><th>Override reason</th><th>Submitted</th></tr>
+            </thead>
+            <tbody>
+                {% for override in overrides %}
+                <tr>
+                    <td><a href="{{ url_for('cases.view_case', case_id=override.id) }}">#{{ override.id }} — {{ override.title }}</a></td>
+                    <td><a href="{{ url_for('cases.view_case', case_id=override.duplicate_of_id) }}">#{{ override.duplicate_of_id }} — {{ override.duplicate_of.title if override.duplicate_of else 'deleted' }}</a></td>
+                    <td><small>{{ reasons.get(override.id) or 'Not recorded' }}</small></td>
+                    <td>{{ override.created_date | local_fmt if override.created_date else '' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+{% else %}
+    <div class="text-center py-5">
+        <i class="fas fa-copy fa-3x mb-3 text-muted"></i>
+        <h4>No overrides to review</h4>
+        <p class="text-muted">Duplicate warnings that were overridden will appear here.</p>
+    </div>
+{% endif %}
+{% endblock %}
