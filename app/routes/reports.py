@@ -72,7 +72,8 @@ def _resolve_times(cases):
 def _first_response_times(cases):
     times = []
     for c in cases:
-        first = (Comment.query.filter_by(case_id=c.id)
+        first = (Comment.query
+                 .filter_by(case_id=c.id, is_internal=False)
                  .order_by(Comment.created_date.asc())
                  .first())
         if first and c.created_date:

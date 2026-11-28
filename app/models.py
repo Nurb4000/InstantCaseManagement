@@ -343,6 +343,9 @@ class EmailLog(db.Model):
 class Comment(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     content = db.Column(db.Text, nullable=False)
+    # M11: internal notes are visible only to staff and never emailed to the
+    # submitter, used for KB drafting, or counted as a first customer response.
+    is_internal = db.Column(db.Boolean, default=False, nullable=False)
     created_date = db.Column(db.DateTime, default=datetime.utcnow)
     user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
     case_id = db.Column(db.Integer, db.ForeignKey('case.id'), nullable=False)

@@ -645,17 +645,41 @@ def add_comment(case_id):
         return redirect(url_for('cases.dashboard'))
     form = CommentForm()
     if form.validate_on_submit():
+        # M11: only staff may mark a note internal. A submitter cannot smuggle
+        # one past the guard by posting the field directly.
+        is_internal = bool(current_user.is_staff and request.form.get('is_internal'))
         comment = Comment(
             content=form.content.data,
             user_id=current_user.id,
             case_id=case_id,
+            is_internal=is_internal,
         )
         db.session.add(comment)
         db.session.commit()
         log_audit('case_comment', target_type='Case', target_id=case.id,
-                  details=f'comment_id={comment.id} by={current_user.username}')
-        comment_notify_ok = notify_comment_added(comment, case, current_user)
-        flash('Comment added successfully')
+                  details=f'comment_id={comment.id} internal={is_internal} '
+                          f'by={current_user.username}')
+        # Internal notes never generate customer email. Staff recipients still
+        # get an in-app notification; public comments keep the existing email
+        # path plus a matching in-app record.
+        if is_internal:
+            recipients = [case.assigned_to] if (
+                case.assigned_to and case.assigned_to.is_staff and
+                case.assigned_to.id != current_user.id) else []
+            for recipient in recipients:
+                create_notification(
+                    case, recipient, 'comment',
+                    f'Internal note on case #{case.id}',
+                    f'{current_user.username} added an internal note.')
+            comment_notify_ok = True
+        else:
+            comment_notify_ok = notify_comment_added(comment, case, current_user)
+            if case.assigned_to and case.assigned_to.id != current_user.id:
+                create_notification(
+                    case, case.assigned_to, 'comment',
+                    f'New comment on case #{case.id}',
+                    f'{current_user.username} commented on "{case.title}".')
+        flash('Internal note added' if is_internal else 'Comment added successfully')
         if not comment_notify_ok:
             flash('Comment added, but the notification email could not be sent (SMTP error).', 'error')
     return redirect(url_for('cases.view_case', case_id=case_id))

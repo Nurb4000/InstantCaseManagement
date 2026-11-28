@@ -180,13 +180,23 @@
                 <div class="invalid-feedback d-block">{{ error }}</div>
             {% endfor %}
         </div>
+        {% if current_user.is_staff %}
+            <div class="form-check mt-2">
+                <input class="form-check-input" type="checkbox" name="is_internal" id="is_internal" value="1">
+                <label class="form-check-label" for="is_internal">
+                    Internal note (visible to staff only; no email to the submitter)
+                </label>
+            </div>
+        {% endif %}
         <button type="submit" class="btn btn-primary mt-2">Add Comment</button>
     </form>
 
     {% if case.comments %}
         {% for comment in case.comments %}
-            <div class="card mb-3 bg-dark border-secondary">
+            {% if not comment.is_internal or current_user.is_staff %}
+            <div class="card mb-3 {{ 'border-warning' if comment.is_internal else 'border-secondary' }} bg-dark">
                 <div class="card-body">
+                    {% if comment.is_internal %}<span class="badge bg-warning text-dark mb-2">Internal note</span>{% endif %}
                     <p class="card-text">{{ comment.content }}</p>
                     <small class="text-muted">
                         By <span class="text-light">{{ comment.user.username }}</span>
@@ -194,6 +204,7 @@
                     </small>
                 </div>
             </div>
+            {% endif %}
         {% endfor %}
     {% else %}
         <p class="text-muted">No comments yet.</p>

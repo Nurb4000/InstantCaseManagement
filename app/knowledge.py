@@ -104,7 +104,9 @@ def _case_documents(user):
 
     docs = []
     for case in cases:
-        comments = ' '.join(c.content for c in case.comments if c.content)
+        # M11: internal triage notes must never leak into RAG answers.
+        comments = ' '.join(c.content for c in case.comments
+                            if c.content and not c.is_internal)
         text = '\n'.join(part for part in (
             case.description or '',
             f'Type: {case.case_type}' if case.case_type else '',
@@ -236,7 +238,8 @@ def draft_from_case(case):
     """Turn a resolved case (and its comments) into knowledge-article fields."""
     parts = [(case.description or '').strip()]
     comments = sorted(case.comments, key=lambda c: c.created_date or 0)
-    notes = [c.content.strip() for c in comments if c.content and c.content.strip()]
+    notes = [c.content.strip() for c in comments
+             if c.content and c.content.strip() and not c.is_internal]
     if notes:
         parts.append('Resolution notes:')
         parts.extend(f'- {note}' for note in notes)
