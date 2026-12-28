@@ -93,6 +93,13 @@ def test_password_strength_checker():
     assert password_is_strong('changeme123') is False
 
 
+def test_password_minimum_length_is_six():
+    from app.forms import _check_password_strength, password_is_strong
+    assert password_is_strong('Ab1!xy') is True
+    assert _check_password_strength('Ab1!x') == [
+        'Password must be at least 6 characters long.']
+
+
 def test_register_form_rejects_weak(app):
     from app.forms import RegisterForm
     with app.app_context():

@@ -11,7 +11,7 @@ WEAK_PASSWORDS = {
     'princess', 'football', 'baseball', 'master', 'shadow', 'trustno1',
 }
 
-MIN_PASSWORD_LENGTH = 12
+MIN_PASSWORD_LENGTH = 6
 USERNAME_PATTERN = re.compile(r'^[A-Za-z0-9_.-]+$')
 
 
@@ -40,7 +40,8 @@ def _check_password_strength(password):
     problems = []
     pw = password or ''
     if len(pw) < MIN_PASSWORD_LENGTH:
-        problems.append('Password must be at least 12 characters long.')
+        problems.append(
+            f'Password must be at least {MIN_PASSWORD_LENGTH} characters long.')
     if not re.search(r'[a-z]', pw):
         problems.append('Password must contain a lowercase letter.')
     if not re.search(r'[A-Z]', pw):

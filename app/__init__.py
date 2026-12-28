@@ -202,7 +202,7 @@ def _seed_initial_data(app):
             app.logger.error(
                 "ADMIN_PASSWORD is missing or too weak (got %r). Refusing to "
                 "create the admin account with a default password. Set a strong "
-                "ADMIN_PASSWORD (>=12 chars, upper+lower+number+special, not a "
+                "ADMIN_PASSWORD (>=6 chars, upper+lower+number+special, not a "
                 "common password) in your environment and restart. Common "
                 "passwords such as 'changeme123' are rejected.",
                 os.environ.get('ADMIN_PASSWORD') or '(unset)',
