@@ -224,7 +224,7 @@ The app refuses to start in production with a short or placeholder `SECRET_KEY`.
 | `ADMIN_CREATE` | false | Create the initial admin on startup. |
 | `ADMIN_PASSWORD` | *(unset)* | Password for that initial admin. Must be strong. |
 | `ALLOW_SELF_REGISTRATION` | true | Set to `false` to require admin-created accounts. |
-| `MARKETING_ENABLED` | false | Show the features list on the public landing/login page. |
+| `MARKETING_ENABLED` | false | Show the features list on the public landing and login pages. |
 | `FLASK_DEBUG` | false | Flask debug mode. |
 | `FLASK_RUN_HOST` / `FLASK_RUN_PORT` | `0.0.0.0` / `5000` | `flask run` bind address and port. |
 | `CASE_RETENTION_DAYS` | 365 | Seeds deleted-case retention on migration. Edit it later in Organization Settings. `0` disables it. |

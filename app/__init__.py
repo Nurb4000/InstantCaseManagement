@@ -419,6 +419,11 @@ def create_app(testing=False):
             minutes = 0
         return f'{whole}h {minutes:02d}m'
 
+    # The public feature list is opt-in through an environment variable.
+    @app.context_processor
+    def _site_features():
+        return {'marketing_enabled': _env_flag('MARKETING_ENABLED', False)}
+
     # F7: expose nav badge counts (unread notifications, unassigned cases) and a
     # short recent list for the inline dropdown. Kept cheap: one count query plus
     # one ordered query, only for authenticated users.

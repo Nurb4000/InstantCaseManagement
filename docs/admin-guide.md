@@ -14,7 +14,7 @@ Under **Admin → Organization Settings**, set:
 - SMTP server, port, username, password, sender address and TLS.
 - Audit retention days and deleted-case retention days. Set `0` to disable a purge.
 
-The features list on the public sign-in page is hidden by default.
+The features list on the public landing and login pages is hidden by default.
 To show it, set `MARKETING_ENABLED=true` in `.env` and restart the app.
 
 **Admin → Organization Settings** also has links to send a test email, view the
