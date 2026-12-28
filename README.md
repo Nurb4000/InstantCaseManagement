@@ -145,7 +145,7 @@ Main interface
 <img width="1366" height="863" alt="image" src="https://github.com/user-attachments/assets/5aeb657f-b2bb-4c40-9351-9373d68026ca" />
 Inside a case
 <img width="1045" height="888" alt="image" src="https://github.com/user-attachments/assets/b004eb26-14e7-4fcf-a472-dedc83a31ae7" />
-Case Submmission
+Case Submission
 <img width="1026" height="653" alt="image" src="https://github.com/user-attachments/assets/b46053f7-de0f-4287-b404-343bb8dfe4c4" />
 
 
