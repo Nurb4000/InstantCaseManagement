@@ -49,7 +49,7 @@
                     <td>
                         <a href="{{ url_for('admin.edit_inventory_item', item_id=item.id) }}" class="btn btn-sm btn-outline-secondary">Edit</a>
                         <form method="POST" action="{{ url_for('admin.delete_inventory_item', item_id=item.id) }}" class="d-inline"
-                              onsubmit="return confirm('Delete item &#39;{{ item.name }}&#39;? Case links will be cleared.')">
+                              onsubmit="return confirm('Delete this item? Case links will be cleared.')">
                             {{ form.hidden_tag() }}
                             <button type="submit" class="btn btn-sm btn-outline-danger">Delete</button>
                         </form>

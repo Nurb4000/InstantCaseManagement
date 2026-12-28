@@ -47,7 +47,7 @@
                             </button>
                         </form>
                         <form method="POST" action="{{ url_for('admin.delete_state', state_id=state.id) }}" class="d-inline"
-                              onsubmit="return confirm('Delete state &#39;{{ state.name }}&#39;?')">
+                              onsubmit="return confirm('Delete this state?')">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                             <button type="submit" class="btn btn-sm btn-outline-danger">Delete</button>
                         </form>

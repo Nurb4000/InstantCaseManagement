@@ -47,7 +47,7 @@
                         </form>
                         {% if not group.users %}
                             <form method="POST" action="{{ url_for('admin.delete_group', group_id=group.id) }}" class="d-inline"
-                                  onsubmit="return confirm('Delete group &#39;{{ group.name }}&#39;?')">
+                                  onsubmit="return confirm('Delete this group?')">
                                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                 <button type="submit" class="btn btn-sm btn-outline-danger">Delete</button>
                             </form>

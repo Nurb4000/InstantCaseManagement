@@ -20,7 +20,7 @@
 
 {% if days and count %}
     <form method="POST" class="mb-4"
-          onsubmit="return confirm('Export and permanently delete {{ count }} old audit row(s)?')">
+          onsubmit="return confirm('Export and permanently delete old audit rows?')">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <button type="submit" name="confirm" value="1" class="btn btn-danger">
             <i class="fas fa-file-export"></i> Export &amp; purge {{ count }} row(s)

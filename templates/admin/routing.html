@@ -52,7 +52,7 @@
                             </button>
                         </form>
                         <form method="POST" action="{{ url_for('admin.delete_routing_rule', rule_id=rule.id) }}" class="d-inline"
-                              onsubmit="return confirm('Delete rule &#39;{{ rule.name }}&#39;?')">
+                              onsubmit="return confirm('Delete this routing rule?')">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                             <button type="submit" class="btn btn-sm btn-outline-danger">Delete</button>
                         </form>

@@ -33,7 +33,7 @@
                                     <small class="text-muted d-block">{{ user.email }}</small>
                                 </div>
                                 <form method="POST" action="{{ url_for('admin.remove_user_from_group', group_id=group.id, user_id=user.id) }}"
-                                      onsubmit="return confirm('Remove {{ user.username }} from {{ group.name }}?')">
+                                      onsubmit="return confirm('Remove this user from the group?')">
                                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                     <button type="submit" class="btn btn-sm btn-outline-danger">Remove</button>
                                 </form>

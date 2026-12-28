@@ -132,7 +132,7 @@
                     <div class="d-flex gap-1">
                         <a href="{{ url_for('cases.view_case', case_id=case.id) }}" class="btn btn-sm btn-outline-primary">View</a>
                         <form method="POST" action="{{ url_for('cases.bulk_action') }}" class="d-inline"
-                              onsubmit="return confirm('Soft-delete case #{{ case.id }}?');">
+                              onsubmit="return confirm('Soft-delete this case?');">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                             <input type="hidden" name="case_ids" value="{{ case.id }}">
                             <input type="hidden" name="action" value="delete">

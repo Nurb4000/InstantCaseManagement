@@ -12,6 +12,15 @@ WEAK_PASSWORDS = {
 }
 
 MIN_PASSWORD_LENGTH = 12
+USERNAME_PATTERN = re.compile(r'^[A-Za-z0-9_.-]+$')
+
+
+def validate_username(form, field):
+    """Keep usernames safe for URLs, mentions and inline display."""
+    value = (field.data or '').strip()
+    if not USERNAME_PATTERN.fullmatch(value):
+        raise ValidationError(
+            'Username may only use letters, numbers, dots, dashes and underscores.')
 
 
 def validate_business_timezone(form, field):
@@ -81,7 +90,7 @@ class ResetPasswordForm(FlaskForm):
 
 class RegisterForm(FlaskForm):
     username = StringField('Username', validators=[
-        DataRequired(), Length(min=3, max=80)
+        DataRequired(), Length(min=3, max=80), validate_username
     ])
     email = StringField('Email', validators=[
         DataRequired(), Email()
@@ -194,6 +203,13 @@ class GroupForm(FlaskForm):
     manager_id = SelectField('Manager', coerce=int, validators=[Optional()])
     ola_hours = FloatField('OLA Target (hours)', validators=[Optional()], default=2.0)
 
+    def validate_business_hours_end(form, field):
+        if (form.business_hours_start.data is not None
+                and field.data is not None
+                and field.data <= form.business_hours_start.data):
+            raise ValidationError(
+                'Business hours end must be after business hours start.')
+
 
 class HolidayForm(FlaskForm):
     """M12: full-day closure, global or scoped to one group (OLA only)."""
@@ -269,7 +285,8 @@ class KnowledgeArticleForm(FlaskForm):
 
 
 class AdminEditUserForm(FlaskForm):
-    username = StringField('Username', validators=[DataRequired(), Length(max=80)])
+    username = StringField('Username', validators=[
+        DataRequired(), Length(min=3, max=80), validate_username])
     email = StringField('Email', validators=[DataRequired(), Email(), Length(max=120)])
 
 
@@ -297,9 +314,17 @@ class OrgSettingsForm(FlaskForm):
         'Deleted Case Retention (days; 0 disables)',
         validators=[Optional(), NumberRange(min=0)], default=365)
 
+    def validate_business_hours_end(form, field):
+        if (form.business_hours_start.data is not None
+                and field.data is not None
+                and field.data <= form.business_hours_start.data):
+            raise ValidationError(
+                'Business hours end must be after business hours start.')
+
 
 class AdminCreateUserForm(FlaskForm):
-    username = StringField('Username', validators=[DataRequired(), Length(min=3, max=80)])
+    username = StringField('Username', validators=[
+        DataRequired(), Length(min=3, max=80), validate_username])
     email = StringField('Email', validators=[DataRequired(), Email(), Length(max=120)])
     password = PasswordField('Password', validators=[DataRequired(), password_complexity])
     confirm_password = PasswordField('Confirm Password', validators=[DataRequired()])

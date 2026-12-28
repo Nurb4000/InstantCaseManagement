@@ -33,7 +33,7 @@
 
 {% if retention_days and eligible %}
     <form method="POST" action="{{ url_for('cases.purge_cases_route') }}" class="mb-4"
-          onsubmit="return confirm('Permanently delete {{ eligible | length }} case(s)? This cannot be undone.');">
+          onsubmit="return confirm('Permanently delete eligible cases? This cannot be undone.');">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <label for="confirmation" class="form-label text-muted small mb-1">
             Type <strong>PURGE</strong> to confirm permanent deletion
