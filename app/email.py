@@ -1,6 +1,7 @@
 import logging
 import os
 import smtplib
+import ssl
 import uuid
 from datetime import datetime
 from email.mime.text import MIMEText
@@ -89,7 +90,7 @@ def send_email_result(to, subject, body, case_id=None, log_body=True):
             with smtplib.SMTP(config['server'], config['port'],
                               timeout=timeout) as s:
                 if config['use_tls']:
-                    s.starttls()
+                    s.starttls(context=ssl.create_default_context())
                 if config['username'] and config['password']:
                     s.login(config['username'], config['password'])
                 s.send_message(msg)
@@ -138,13 +139,13 @@ def _case_summary(case):
     )
 
 
-def _notify_user(user, subject, body, case_id=None):
+def _notify_user(user, subject, body, case_id=None, event_type=None):
     """Send a notification email.
 
     Returns True when no email needed sending or it was sent successfully, and
     False when an attempted send failed (Q6: so callers can surface the error).
     """
-    if wants_email(user) and user.email:
+    if wants_email(user, event_type) and user.email:
         return send_email(user.email, subject, body, case_id=case_id)
     return True
 
@@ -163,7 +164,8 @@ def notify_group_assignment(case, event_type='group_assigned'):
         case, mgr, event_type,
         f'Case #{case.id} {event_type.replace("_", " ")}',
         f'"{case.title}" is now assigned to "{case.assignment_group.name}".')
-    return _notify_user(mgr, subject, body, case_id=case.id)
+    return _notify_user(mgr, subject, body, case_id=case.id,
+                        event_type=event_type)
 
 
 def notify_user_assignment(case, user):
@@ -172,7 +174,8 @@ def notify_user_assignment(case, user):
         f'Case #{case.id} has been assigned to you.\n\n'
         f'{_case_summary(case)}'
     )
-    sent = _notify_user(user, subject, body, case_id=case.id)
+    sent = _notify_user(user, subject, body, case_id=case.id,
+                        event_type='assigned')
     # F7: also surface an in-app notification so the assignee sees it on the
     # dashboard/nav even if email is disabled or bounces.
     _create_assignment_notification(case, user)
@@ -226,7 +229,8 @@ def notify_comment_added(comment, case, commenter):
         case, recipient, 'comment',
         f'New comment on case #{case.id}',
         f'{commenter.username} commented on "{case.title}".')
-    return _notify_user(recipient, subject, body, case_id=case.id)
+    return _notify_user(recipient, subject, body, case_id=case.id,
+                        event_type='comment')
 
 
 def notify_resolution(case, reason, last_comment=None):
@@ -244,10 +248,11 @@ def notify_resolution(case, reason, last_comment=None):
         case, case.user, 'resolved',
         f'Case #{case.id} resolved',
         f'"{case.title}" has been resolved.')
-    return _notify_user(case.user, subject, body, case_id=case.id)
+    return _notify_user(case.user, subject, body, case_id=case.id,
+                        event_type='resolved')
 
 
-def notify_escalation(case, event_type, details):
+def notify_escalation(case, event_type, details, preference_event=None):
     if case.assigned_to:
         recipient = case.assigned_to
     elif case.assignment_group and case.assignment_group.manager:
@@ -265,4 +270,9 @@ def notify_escalation(case, event_type, details):
         f'{_case_summary(case)}\n\n'
         f'Details: {details or "N/A"}'
     )
-    return _notify_user(recipient, subject, body, case_id=case.id)
+    if preference_event is None:
+        preference_event = ('sla_breach' if 'sla' in event_type.lower()
+                            else 'ola_breach' if 'ola' in event_type.lower()
+                            else None)
+    return _notify_user(recipient, subject, body, case_id=case.id,
+                        event_type=preference_event)

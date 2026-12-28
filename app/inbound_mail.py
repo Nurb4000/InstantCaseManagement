@@ -142,6 +142,29 @@ def resolve_case(parsed):
     return None
 
 
+def _sender_is_authorized(case, sender):
+    """Only the case customer or an active staff participant may reply."""
+    address = (sender or '').strip().lower()
+    if not address:
+        return False
+    customer = (case.customer_email or '').strip().lower()
+    if customer and address == customer:
+        return True
+    user = User.query.filter(func.lower(User.email) == address).first()
+    if user is None or not user.is_active or not user.is_staff:
+        return False
+    if case.assigned_to_id == user.id:
+        return True
+    if case.assignment_group_id:
+        group = case.assignment_group
+        if group is not None:
+            if group.manager_id == user.id:
+                return True
+            if any(member.id == user.id for member in group.users):
+                return True
+    return False
+
+
 def _comment_author(case, sender):
     if sender:
         user = User.query.filter(func.lower(User.email) == sender.lower()).first()
@@ -174,6 +197,11 @@ def process_message(raw):
     if case is None:
         _log_inbound(parsed, None, 'No case matched subject or thread')
         return {'status': 'unrouted', 'message_id': parsed['message_id']}
+    if not _sender_is_authorized(case, parsed['sender']):
+        _log_inbound(parsed, None,
+                     f'Sender not authorized for case #{case.id}')
+        return {'status': 'unauthorized', 'case_id': case.id,
+                'message_id': parsed['message_id']}
     if not parsed['body']:
         _log_inbound(parsed, case.id, 'No readable text body')
         return {'status': 'empty', 'case_id': case.id,
@@ -255,7 +283,8 @@ def poll_once():
                 logger.exception('Could not process inbound message %s', number)
                 continue
             logger.info('Inbound message %s: %s', number, result)
-            if result['status'] in ('created', 'duplicate', 'empty'):
+            if result['status'] in ('created', 'duplicate', 'empty',
+                                    'unauthorized'):
                 client.store(number, '+FLAGS', '(\\Seen)')
     finally:
         try:
