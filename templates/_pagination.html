@@ -1,12 +1,16 @@
-{% macro pagination_links(pagination, endpoint, params={}, label='results') %}
+{% macro pagination_links(pagination, endpoint, params={}, label='results', page_param='page') %}
 {% if pagination and pagination.pages > 1 %}
+{% set prev_args = dict(params) %}
+{% set _ = prev_args.update({page_param: pagination.prev_num}) %}
+{% set next_args = dict(params) %}
+{% set _ = next_args.update({page_param: pagination.next_num}) %}
 <nav aria-label="{{ label|capitalize }} pagination" class="d-flex align-items-center gap-2 my-3">
     {% if pagination.has_prev %}
-    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for(endpoint, page=pagination.prev_num, **params) }}">Previous</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for(endpoint, **prev_args) }}">Previous</a>
     {% endif %}
     <span class="text-muted small">Page {{ pagination.page }} of {{ pagination.pages }} ({{ pagination.total }} total)</span>
     {% if pagination.has_next %}
-    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for(endpoint, page=pagination.next_num, **params) }}">Next</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for(endpoint, **next_args) }}">Next</a>
     {% endif %}
 </nav>
 {% endif %}
