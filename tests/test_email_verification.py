@@ -113,6 +113,51 @@ def test_email_uniqueness_is_case_insensitive(app, monkeypatch):
         assert User.query.count() == 1
 
 
+def test_admin_can_toggle_user_email_verification(staff_client, app, monkeypatch):
+    _register(app, monkeypatch, username='toggle', email='toggle@example.com')
+    with app.app_context():
+        user = User.query.filter_by(username='toggle').one()
+        user_id = user.id
+        assert user.email_verified_at is None
+
+    edit_page = staff_client.get(f'/admin/users/{user_id}/edit').get_data(as_text=True)
+    assert 'Email address is verified' in edit_page
+
+    # Admin checks the box: the address is marked verified.
+    response = staff_client.post(f'/admin/users/{user_id}/edit', data={
+        'username': 'toggle', 'email': 'toggle@example.com',
+        'email_verified': 'y',
+    }, follow_redirects=True)
+    assert 'User updated' in response.get_data(as_text=True)
+    with app.app_context():
+        assert User.query.get(user_id).email_verified_at is not None
+    detail = staff_client.get(f'/admin/users/{user_id}').get_data(as_text=True)
+    assert 'Verified' in detail
+
+    # Admin unchecks the box: the user must verify again before submitting.
+    staff_client.post(f'/admin/users/{user_id}/edit', data={
+        'username': 'toggle', 'email': 'toggle@example.com',
+    }, follow_redirects=True)
+    with app.app_context():
+        assert User.query.get(user_id).email_verified_at is None
+    user_client = app.test_client()
+    user_client.post('/login', data={'username': 'toggle', 'password': _PASSWORD})
+    blocked = user_client.post('/submit_case', data={'title': 'x'},
+                               follow_redirects=True)
+    assert 'verify your email address before submitting' in (
+        blocked.get_data(as_text=True).lower())
+
+    # Admin checks the box again: case submission is allowed again.
+    staff_client.post(f'/admin/users/{user_id}/edit', data={
+        'username': 'toggle', 'email': 'toggle@example.com',
+        'email_verified': 'y',
+    }, follow_redirects=True)
+    allowed = user_client.post('/submit_case', data={'title': 'x'},
+                               follow_redirects=True)
+    assert 'verify your email address before submitting' not in (
+        allowed.get_data(as_text=True).lower())
+
+
 def test_admin_created_accounts_are_verified(staff_client, app):
     created = staff_client.post('/admin/users/create', data={
         'username': 'trusted', 'email': 'trusted@example.com',

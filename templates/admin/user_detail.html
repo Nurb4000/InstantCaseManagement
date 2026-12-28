@@ -15,6 +15,14 @@
                 <dl class="row mb-0">
                     <dt class="col-sm-4">Username</dt><dd class="col-sm-8">{{ user.username }}</dd>
                     <dt class="col-sm-4">Email</dt><dd class="col-sm-8">{{ user.email }}</dd>
+                    <dt class="col-sm-4">Email verification</dt>
+                    <dd class="col-sm-8">
+                        {% if user.email_verified_at %}
+                            <span class="badge bg-success">Verified</span>
+                        {% else %}
+                            <span class="badge bg-warning text-dark">Not verified</span>
+                        {% endif %}
+                    </dd>
                     <dt class="col-sm-4">Account</dt>
                     <dd class="col-sm-8">
                         {% if user.is_active %}

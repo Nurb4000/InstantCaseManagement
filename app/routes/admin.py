@@ -593,6 +593,8 @@ def disable_two_factor(user_id):
 def edit_user(user_id):
     user = User.query.get_or_404(user_id)
     form = AdminEditUserForm(obj=user)
+    if not form.is_submitted():
+        form.email_verified.data = user.email_verified_at is not None
     if form.validate_on_submit():
         if form.username.data != user.username and User.query.filter_by(username=form.username.data).first():
             flash('Username already taken')
@@ -604,17 +606,27 @@ def edit_user(user_id):
             flash('Email already taken')
             return render_template('admin/edit_user.html', form=form, user=user)
         old_username, old_email = user.username, user.email
+        old_verified = user.email_verified_at is not None
         user.username = form.username.data
-        if form.email.data.lower() != user.email.lower():
-            user.email_verified_at = datetime.utcnow()  # admin vouches for the new address
+        email_changed = form.email.data.lower() != user.email.lower()
         user.email = form.email.data
+        # The admin controls verification directly. Checking the box marks the
+        # address verified. Unchecking it forces verification again, which
+        # blocks case submission until the user verifies or an admin rechecks.
+        if form.email_verified.data:
+            if not old_verified or email_changed:
+                user.email_verified_at = datetime.utcnow()
+        else:
+            user.email_verified_at = None
         # Admin-mediated identity changes end old sessions and reset links.
         user.auth_version += 1
         AuthToken.query.filter_by(user_id=user.id).update(
             {'used_at': datetime.utcnow()}, synchronize_session=False)
         db.session.commit()
+        new_verified = user.email_verified_at is not None
         log_audit('user_edit', target_type='User', target_id=user.id,
-                  details=f'{old_username}->{user.username} ({old_email}->{user.email})')
+                  details=f'{old_username}->{user.username} ({old_email}->{user.email}) '
+                          f'email_verified={old_verified}->{new_verified}')
         flash('User updated')
         return redirect(url_for('admin.view_user', user_id=user_id))
     return render_template('admin/edit_user.html', form=form, user=user)

@@ -296,6 +296,7 @@ class AdminEditUserForm(FlaskForm):
     username = StringField('Username', validators=[
         DataRequired(), Length(min=3, max=80), validate_username])
     email = StringField('Email', validators=[DataRequired(), Email(), Length(max=120)])
+    email_verified = BooleanField('Email address is verified')
 
 
 class OrgSettingsForm(FlaskForm):

@@ -47,6 +47,7 @@ flask --app run run
 Open `http://localhost:5000`.
 
 The first admin is created only when `ADMIN_CREATE` is on and `ADMIN_PASSWORD` is strong.
+The admin username is `admin` in lowercase. Usernames are case-sensitive on login, so use `admin`, not `Admin`.
 A strong password has 6 or more characters, with upper and lower case letters, a number and a symbol.
 Put `ADMIN_PASSWORD` in single quotes in `.env` so a `$` stays literal.
 Set `ADMIN_CREATE=false` after the admin exists.
