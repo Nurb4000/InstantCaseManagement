@@ -86,13 +86,13 @@ def test_sla_computation(seeded_client, app):
     assert data['total'] == 5
     assert data['resolved'] == 2
     assert data['open'] == 3
-    # M6: all 5 cases have an SLA target (Technical=48h), open ones included;
-    # only the one with an sla_red event is breached -> 80% compliance.
-    assert data['compliant_total'] == 5
-    assert data['compliant_ok'] == 4
+    # Compliance is measured over the 2 resolved cases with an SLA target;
+    # only the one with an sla_red event is breached -> 50% compliance.
+    assert data['compliant_total'] == 2
+    assert data['compliant_ok'] == 1
     assert data['breached_count'] == 1
     assert data['open_breached_count'] == 0
-    assert data['compliance_rate'] == pytest.approx(80.0)
+    assert data['compliance_rate'] == pytest.approx(50.0)
 
 
 def test_first_response_and_resolution(seeded_client, app):

@@ -61,18 +61,29 @@ def test_compliance_counts_open_breaches_and_at_risk_cases(app, staff_client):
     at_risk = _case(app, 'At Risk Case', group_id=ids['group'], user_id=ids['user'],
                     sla_target_hours_snapshot=0.01,
                     sla_started_at=datetime(2026, 3, 2, 10, 0, 0))
+    resolved_ok = _case(app, 'Resolved Met', group_id=ids['group'],
+                        user_id=ids['user'], status='resolved',
+                        resolved_date=datetime.utcnow() - timedelta(days=1))
+    resolved_bad = _case(app, 'Resolved Breached', group_id=ids['group'],
+                         user_id=ids['user'], status='resolved',
+                         resolved_date=datetime.utcnow() - timedelta(days=1))
     with app.app_context():
-        db.session.add(SLAEvent(case_id=breached, event_type='sla_red',
-                                timestamp=datetime.utcnow()))
+        db.session.add_all([
+            SLAEvent(case_id=breached, event_type='sla_red',
+                     timestamp=datetime.utcnow()),
+            SLAEvent(case_id=resolved_bad, event_type='sla_red',
+                     timestamp=datetime.utcnow()),
+        ])
         db.session.commit()
         cases = Case.query.all()
         data = _report_data(cases, 'monthly')
 
-    assert data['breached_count'] >= 1
+    assert data['breached_count'] >= 2
     assert data['open_breached_count'] >= 1
     assert data['at_risk_count'] >= 1
     assert data['sla_buckets']['at risk'] >= 1
-    assert data['compliance_rate'] < 100.0
+    assert data['compliant_total'] == 2
+    assert data['compliance_rate'] == pytest.approx(50.0)
 
     page = staff_client.get('/reports/')
     body = page.get_data(as_text=True)

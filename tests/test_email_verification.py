@@ -9,8 +9,9 @@ _PASSWORD = 'Str0ng!Passw0rd'
 
 def _register(app, monkeypatch, username='newuser', email='newuser@example.com'):
     sent = []
-    monkeypatch.setattr('app.routes.auth.send_email',
-                        lambda *args, **kwargs: sent.append((args, kwargs)))
+    monkeypatch.setattr(
+        'app.routes.auth.send_email_result',
+        lambda *args, **kwargs: (sent.append((args, kwargs)) or (True, 'sent')))
     response = app.test_client().post('/register', data={
         'username': username, 'email': email, 'password': _PASSWORD,
     }, follow_redirects=True)
@@ -66,8 +67,9 @@ def test_self_registration_blocks_case_submission_until_verified(app, monkeypatc
 def test_resend_is_limited_and_links_do_not_leak_into_outbox(app, monkeypatch):
     _register(app, monkeypatch)
     sent_calls = []
-    monkeypatch.setattr('app.routes.auth.send_email',
-                        lambda *args, **kwargs: sent_calls.append((args, kwargs)))
+    monkeypatch.setattr(
+        'app.routes.auth.send_email_result',
+        lambda *args, **kwargs: (sent_calls.append((args, kwargs)) or (True, 'sent')))
     client = app.test_client()
     client.post('/login', data={'username': 'newuser', 'password': _PASSWORD})
 

@@ -113,6 +113,7 @@ def test_old_conversations_are_purged(app, monkeypatch):
     with app.app_context():
         old = ChatConversation.query.get(old_id)
         old.created_at = datetime.utcnow() - timedelta(days=5)
+        old.updated_at = datetime.utcnow() - timedelta(days=5)
         db.session.commit()
     ids = [c['id'] for c in client.get('/chat/conversations').get_json()[
         'conversations']]

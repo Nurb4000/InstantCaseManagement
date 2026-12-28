@@ -30,7 +30,8 @@ def _message(subject, sender='customer@example.com', body='Please add detail',
 def _case(app, title='Inbound case'):
     with app.app_context():
         user = User.query.filter_by(username='staffadmin').one()
-        case = Case(title=title, description='d', user_id=user.id)
+        case = Case(title=title, description='d', user_id=user.id,
+                    submitted_for_email='customer@example.com')
         db.session.add(case)
         db.session.commit()
         return case.id

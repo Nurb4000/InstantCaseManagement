@@ -171,8 +171,21 @@ def test_assigned_role_allows_the_assignee_only(client, app):
         history = CaseStateHistory.query.filter_by(case_id=cid).one()
         assert history.reason is None
 
-    # A different case, not assigned to this actor, is blocked.
+    # A different case in a group the actor belongs to, but assigned to someone
+    # else, is blocked by the role rule.
+    from app.models import Group
+    with app.app_context():
+        actor = User.query.filter_by(username='assignee_staff').first()
+        group = Group(name='Role Group')
+        db.session.add(group)
+        db.session.commit()
+        actor.groups.append(group)
+        db.session.commit()
+        group_id = group.id
     cid2 = _case(app, title='Not mine', owner=other_id, assignee=other_id)
+    with app.app_context():
+        Case.query.get(cid2).assignment_group_id = group_id
+        db.session.commit()
     r = _edit(staff, cid2, 'Open', reason='')
     assert b'your role cannot' in r.data.lower()
     with app.app_context():
