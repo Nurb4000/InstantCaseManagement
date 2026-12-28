@@ -55,41 +55,29 @@ def _snapshot_sla_target(case, when=None):
     case.target_set_at = when or datetime.utcnow()
 
 
-def _get_effective_wall_seconds(case, now=None):
-    if now is None:
-        now = datetime.utcnow()
-    if case.sla_started_at is None:
-        return 0
-    wall = (now - case.sla_started_at).total_seconds()
+def _paused_business_seconds(case, now=None):
+    """Business seconds lost to completed pauses plus the open pause, if any."""
+    now = now or datetime.utcnow()
     paused = case.sla_total_paused_seconds or 0
     if case.sla_paused_at is not None:
-        paused += (now - case.sla_paused_at).total_seconds()
-    return max(0, wall - paused)
+        paused += get_org_business_hours_elapsed(case.sla_paused_at, now) * 3600.0
+    return paused
 
 
-def _get_effective_wall_start(case):
-    """Return the effective start time for SLA calculation, accounting for pauses."""
+def _sla_elapsed_hours(case, now=None):
+    """Active business hours, independent of the case's resolved status."""
     if case.sla_started_at is None:
-        return None, None
-
-    total_paused = case.sla_total_paused_seconds or 0
-    if case.sla_paused_at is not None:
-        total_paused += (datetime.utcnow() - case.sla_paused_at).total_seconds()
-
-    effective_start = case.sla_started_at + timedelta(seconds=total_paused)
-    return effective_start, total_paused
+        return 0.0
+    now = now or datetime.utcnow()
+    total = get_org_business_hours_elapsed(case.sla_started_at, now)
+    paused = _paused_business_seconds(case, now) / 3600.0
+    return max(0.0, total - paused)
 
 
 def get_sla_elapsed(case):
     if case.sla_started_at is None or case.status == 'resolved':
         return 0.0
-
-    eff_start, _ = _get_effective_wall_start(case)
-    if eff_start is None:
-        return 0.0
-
-    now = datetime.utcnow()
-    return get_org_business_hours_elapsed(eff_start, now)
+    return _sla_elapsed_hours(case)
 
 
 def get_sla_pct(case):
@@ -137,7 +125,11 @@ def _catch_up_events(case, color, pct):
     from app.escalation import log_threshold_catchup
 
     def has_event(key):
-        return bool(SLAEvent.query.filter_by(case_id=case.id, event_type=f'sla_{key}').first())
+        query = SLAEvent.query.filter_by(case_id=case.id,
+                                         event_type=f'sla_{key}')
+        if case.sla_started_at is not None:
+            query = query.filter(SLAEvent.timestamp >= case.sla_started_at)
+        return bool(query.first())
 
     def log_and_notify(key):
         _log_and_notify(case, f'sla_{key}', _sla_details(key, pct))
@@ -198,8 +190,20 @@ def start_sla(case):
 def stop_sla(case):
     if case.sla_started_at is None:
         return
-    elapsed = get_sla_elapsed(case)
+    elapsed = _sla_elapsed_hours(case)
     target = _get_case_type_sla_hours(case)
+    if target and elapsed > target:
+        cycle_start = case.sla_started_at
+        already = SLAEvent.query.filter(
+            SLAEvent.case_id == case.id,
+            SLAEvent.event_type == 'sla_red',
+            SLAEvent.timestamp >= cycle_start,
+        ).first()
+        if already is None:
+            _log_sla_event(
+                case, 'sla_red',
+                details=(f'SLA breached at resolution: {elapsed:.2f} '
+                         f'business hours (target {target}h)'))
     _log_sla_event(case, 'sla_stopped',
                    details=f'SLA stopped at {elapsed:.2f} business hours (target {target}h)')
     case.sla_started_at = None
@@ -224,11 +228,12 @@ def pause_sla(case, reason=None):
 def resume_sla(case, reason=None):
     if case.sla_started_at is None or case.sla_paused_at is None:
         return
-    paused_seconds = (datetime.utcnow() - case.sla_paused_at).total_seconds()
+    paused_seconds = (get_org_business_hours_elapsed(
+        case.sla_paused_at, datetime.utcnow()) * 3600.0)
     case.sla_total_paused_seconds = (case.sla_total_paused_seconds or 0) + int(paused_seconds)
     case.sla_paused_at = None
     db.session.commit()
-    detail = f'SLA resumed after {paused_seconds:.0f}s paused'
+    detail = f'SLA resumed after {paused_seconds:.0f}s of paused business time'
     if reason:
         detail += f' ({reason})'
     _log_sla_event(case, 'sla_resumed', details=detail)

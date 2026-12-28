@@ -83,7 +83,11 @@ def _catch_up_events(case, color, elapsed):
     from app.escalation import log_threshold_catchup
 
     def has_event(key):
-        return bool(OLAEvent.query.filter_by(case_id=case.id, event_type=f'ola_{key}').first())
+        query = OLAEvent.query.filter_by(case_id=case.id,
+                                         event_type=f'ola_{key}')
+        if case.ola_started_at is not None:
+            query = query.filter(OLAEvent.timestamp >= case.ola_started_at)
+        return bool(query.first())
 
     def log_and_notify(key):
         _ola_log_and_notify(case, f'ola_{key}', _ola_details(key, elapsed))
