@@ -30,7 +30,7 @@ from app.models import Case, Comment, KnowledgeArticle
 
 logger = logging.getLogger(__name__)
 
-_WORD_RE = re.compile(r'[a-z0-9]+')
+_WORD_RE = re.compile(r'[^\W_]+', re.UNICODE)
 
 _STOPWORDS = {
     'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'but', 'by', 'can',

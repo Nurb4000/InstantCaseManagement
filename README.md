@@ -245,6 +245,18 @@ separation described below.
   archive, then restart. For PostgreSQL, use `pg_dump` plus the same uploads
   archive.
 
+## Access and TLS notes
+
+Group membership is the access boundary for non-admin staff. Staff can view
+and act on cases in their groups and cases assigned to them; admins can view
+and act on all cases. Customers can view their own cases. Duplicate warnings
+only compare against cases the submitter is allowed to see.
+
+When a reverse proxy terminates HTTPS, set `PROXY_FIX=true` and
+`SESSION_COOKIE_SECURE=true`. The app sends HSTS only on HTTPS requests and
+sends Content-Security-Policy, X-Frame-Options, X-Content-Type-Options and
+Referrer-Policy headers on every response.
+
 ## Development / CI
 
 ```sh

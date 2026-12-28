@@ -94,7 +94,7 @@ def _retention_cutoff():
 def _purge_old_conversations():
     """M15: bound server-side retention without a background worker."""
     ChatConversation.query.filter(
-        ChatConversation.created_at < _retention_cutoff()).delete(
+        ChatConversation.updated_at < _retention_cutoff()).delete(
             synchronize_session=False)
     db.session.commit()
 

@@ -266,6 +266,13 @@ def create_app(testing=False):
     app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024
     app.config['WTF_CSRF_ENABLED'] = True
     app.config['TESTING'] = testing
+    app.config['SESSION_COOKIE_HTTPONLY'] = True
+    app.config['SESSION_COOKIE_SAMESITE'] = os.environ.get(
+        'SESSION_COOKIE_SAMESITE', 'Lax')
+    app.config['SESSION_COOKIE_SECURE'] = _env_flag(
+        'SESSION_COOKIE_SECURE', False)
+    if os.environ.get('AUDIT_EXPORT_DIR'):
+        app.config['AUDIT_EXPORT_DIR'] = os.environ['AUDIT_EXPORT_DIR']
 
     _configure_logging(app)
     os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
@@ -275,6 +282,10 @@ def create_app(testing=False):
     login_manager.login_view = 'auth.login'
     migrate.init_app(app, db)
     limiter.init_app(app)
+    if testing:
+        # Each test app starts with an empty rate-limit window; limits still
+        # apply within a test that uses the same app instance.
+        limiter.reset()
     csrf.init_app(app)
 
     from app.routes.auth import auth_bp
@@ -328,6 +339,20 @@ def create_app(testing=False):
 
         request_id = getattr(g, 'request_id', '-')
         response.headers['X-Request-ID'] = request_id
+        response.headers.setdefault('X-Content-Type-Options', 'nosniff')
+        response.headers.setdefault('X-Frame-Options', 'DENY')
+        response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
+        response.headers.setdefault(
+            'Content-Security-Policy',
+            "default-src 'self'; "
+            "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
+            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
+            "img-src 'self' data: https:; "
+            "font-src 'self' data: https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
+            "connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+        if request.is_secure:
+            response.headers.setdefault(
+                'Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
         if not request.path.startswith('/static'):
             app.logger.info(
                 'request_id=%s method=%s path=%s status=%s remote=%s',

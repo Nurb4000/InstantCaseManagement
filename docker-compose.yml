@@ -11,6 +11,7 @@ services:
       DB_PATH: /data/instant_call_center.db
       UPLOAD_FOLDER: /data/uploads
       BACKUP_DIR: /data/backups
+      AUDIT_EXPORT_DIR: /data/audit_exports
       INIT_DB_ON_START: "0"
       SCHEDULER_ENABLED: "0"
     volumes: &app_volumes
@@ -52,6 +53,8 @@ services:
       release:
         condition: service_completed_successfully
     command: ["python", "scheduler_worker.py"]
+    healthcheck:
+      disable: true
     restart: unless-stopped
 
   # Optional IMAP reply poller: enable with `docker compose --profile mail up -d`.
@@ -69,6 +72,8 @@ services:
       release:
         condition: service_completed_successfully
     command: ["python", "inbound_mail_worker.py"]
+    healthcheck:
+      disable: true
     restart: unless-stopped
 
   # On-demand backup: `docker compose --profile backup run --rm backup`.

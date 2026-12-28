@@ -57,7 +57,8 @@ def export_dir(app=None):
 
 def export_logs(logs, app=None):
     """Write an archive CSV, returning its full path."""
-    filename = 'audit_export_' + datetime.utcnow().strftime('%Y%m%d_%H%M%S') + '.csv'
+    filename = ('audit_export_'
+                + datetime.utcnow().strftime('%Y%m%d_%H%M%S%f') + '.csv')
     path = os.path.join(export_dir(app), filename)
     with open(path, 'w', encoding='utf-8', newline='') as handle:
         handle.write(csv_text(_rows(logs)))

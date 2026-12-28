@@ -75,8 +75,10 @@ def list_articles():
         ordered_articles = [found[i] for i in article_ids if i in found]
         articles = ordered_articles[(page - 1) * per_page:page * per_page]
         total_articles = len(ordered_articles)
-        case_results = [r for r in results if r['kind'] == 'case']
+        case_results = [] if category else [
+            r for r in results if r['kind'] == 'case']
         total_cases = len(case_results)
+        case_results = case_results[:50]
         pagination = None
     else:
         query = KnowledgeArticle.query.filter_by(is_published=True)
@@ -114,7 +116,10 @@ def view_article(article_id):
         abort(404)
     source_case = None
     if article.source_case_id:
-        source_case = _source_case(article.source_case_id)
+        candidate = _source_case(article.source_case_id)
+        from app.access import can_view_case
+        if candidate is not None and can_view_case(current_user, candidate):
+            source_case = candidate
     return render_template('knowledge/view.html', article=article,
                            source_case=source_case)
 
