@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app import db, limiter, login_manager, auth_security
 from app.auth_tokens import TooManyTokens, consume_token, hash_token, issue_token
-from app.email import send_email
+from app.email import send_email, send_email_result
 from app.models import AuthToken, User
 from app.forms import (LoginForm, RegisterForm, ChangePasswordForm,
                        ForgotPasswordForm, ResetPasswordForm, LoginMfaForm,
@@ -106,7 +106,8 @@ def forgot_password():
         return redirect(url_for('cases.dashboard'))
     form = ForgotPasswordForm()
     if form.validate_on_submit():
-        user = User.query.filter_by(email=form.email.data).first()
+        user = User.query.filter(
+            func.lower(User.email) == form.email.data.strip().lower()).first()
         if user is not None and user.is_active:
             try:
                 raw = issue_token(user, 'password_reset')
@@ -135,7 +136,8 @@ def reset_password(token):
                                     purpose='password_reset').first()
     if row is not None and row.used_at is None:
         user = row.user
-    if row is None or user is None or row.expires_at <= datetime.utcnow():
+    if (row is None or user is None or not user.is_active
+            or row.expires_at <= datetime.utcnow()):
         flash('This reset link is invalid or has expired.')
         return redirect(url_for('auth.forgot_password'))
 
@@ -146,9 +148,16 @@ def reset_password(token):
             flash('This reset link was already used or has expired.')
             return redirect(url_for('auth.forgot_password'))
         user = consumed.user
+        if not user.is_active:
+            flash('This reset link is invalid or has expired.')
+            return redirect(url_for('auth.forgot_password'))
         user.set_password(form.new_password.data)
         user.force_password_reset = False
         user.auth_version += 1
+        AuthToken.query.filter(
+            AuthToken.user_id == user.id,
+            AuthToken.used_at.is_(None)).update(
+                {'used_at': datetime.utcnow()}, synchronize_session=False)
         db.session.commit()
         session.clear()  # drop any session captured before the reset
         flash('Password reset. Please login with your new password.')
@@ -157,6 +166,7 @@ def reset_password(token):
 
 
 @auth_bp.route('/register', methods=['GET', 'POST'])
+@limiter.limit('10 per minute')
 def register():
     # S8: self-registration is opt-out. Admins can close registration (e.g. for
     # admin-approved onboarding) by setting ALLOW_SELF_REGISTRATION=false.
@@ -190,11 +200,18 @@ def register():
             db.session.commit()
             raw = issue_token(user, 'email_verification', ttl_minutes=1440)
             link = url_for('auth.verify_email', token=raw, _external=True)
-            send_email(user.email, 'Verify your Case-Tool email address',
-                       f'Confirm this address within 24 hours:\n\n{link}\n',
-                       log_body=False)
-            flash('Registration successful. Check your email to verify your '
-                  'address, then login.')
+            delivered, status = send_email_result(
+                user.email, 'Verify your Case-Tool email address',
+                f'Confirm this address within 24 hours:\n\n{link}\n',
+                log_body=False)
+            if status == 'sent':
+                flash('Registration successful. Check your email to verify your '
+                      'address, then login.')
+            else:
+                flash('Registration successful, but the verification email could '
+                      'not be sent (delivery status: '
+                      f'{status}). Contact an administrator to activate your '
+                      'account.', 'warning')
             return redirect(url_for('auth.login'))
         except IntegrityError:
             db.session.rollback()
@@ -231,10 +248,16 @@ def resend_verification():
         flash('Too many verification emails requested. Try again later.')
         return redirect(url_for('cases.dashboard'))
     link = url_for('auth.verify_email', token=raw, _external=True)
-    send_email(current_user.email, 'Verify your Case-Tool email address',
-               f'Confirm this address within 24 hours:\n\n{link}\n',
-               log_body=False)
-    flash('A new verification link has been sent.')
+    delivered, status = send_email_result(
+        current_user.email, 'Verify your Case-Tool email address',
+        f'Confirm this address within 24 hours:\n\n{link}\n',
+        log_body=False)
+    if status == 'sent':
+        flash('A new verification link has been sent.')
+    else:
+        flash('The verification email could not be sent '
+              f'(delivery status: {status}). Contact an administrator.',
+              'warning')
     return redirect(url_for('cases.dashboard'))
 
 

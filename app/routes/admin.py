@@ -14,7 +14,7 @@ from app.models import (User, Group, Holiday, InventoryItem, RecoveryCode,
                         Case, CaseState, CaseType, CaseCategory,
                         OrgSetting, RoutingRule, CaseStateTransition,
                         CaseStateHistory, LoginAttempt, OLAEvent,
-                        EmailLog, EmailTemplate)
+                        EmailLog, EmailTemplate, AuthToken)
 from app.forms import (GroupForm, UserGroupForm, CaseStateForm, HolidayForm,
                        InventoryItemForm, AdminPasswordResetForm,
                        CaseTypeForm, CaseCategoryForm, AdminEditUserForm,
@@ -440,7 +440,8 @@ def deactivate_user(user_id):
     else:
         target_id = request.form.get('reassign_to', type=int)
         target = User.query.get(target_id) if target_id else None
-        if target and (not target.is_active or target.id == user.id):
+        if target and (not target.is_active or not target.is_staff
+                       or target.id == user.id):
             target = None
         cases = _open_assigned_cases(user.id)
         for case in cases:
@@ -453,6 +454,9 @@ def deactivate_user(user_id):
             group.manager_id = None
         user.is_active = False
         user.disabled_at = datetime.utcnow()
+        user.auth_version += 1
+        AuthToken.query.filter_by(user_id=user.id).update(
+            {'used_at': datetime.utcnow()}, synchronize_session=False)
         db.session.commit()
         destination = target.username if target else 'unassigned'
         log_audit(
@@ -535,12 +539,15 @@ def reset_password(user_id):
     user = User.query.get_or_404(user_id)
     form = AdminPasswordResetForm()
     if form.validate_on_submit():
-        user.set_password(form.new_password.data)
         # H9: admin-initiated resets also end any active sessions for that user.
+        user.set_password(form.new_password.data)
         user.auth_version += 1
         # H10: a password reset clears the bound authenticator so an admin can
-        # restore access after device loss; the action is audited below.
+        # restore access after device loss; the action is audited below. Reset
+        # links issued before the reset must not stay usable.
         RecoveryCode.query.filter_by(user_id=user.id).delete()
+        AuthToken.query.filter_by(user_id=user.id).update(
+            {'used_at': datetime.utcnow()}, synchronize_session=False)
         totp_cleared = bool(user.totp_secret)
         user.totp_secret = None
         user.totp_last_step = None
@@ -594,6 +601,10 @@ def edit_user(user_id):
         if form.email.data.lower() != user.email.lower():
             user.email_verified_at = datetime.utcnow()  # admin vouches for the new address
         user.email = form.email.data
+        # Admin-mediated identity changes end old sessions and reset links.
+        user.auth_version += 1
+        AuthToken.query.filter_by(user_id=user.id).update(
+            {'used_at': datetime.utcnow()}, synchronize_session=False)
         db.session.commit()
         log_audit('user_edit', target_type='User', target_id=user.id,
                   details=f'{old_username}->{user.username} ({old_email}->{user.email})')
@@ -876,7 +887,9 @@ def _transition_details(rule):
 
 def _routing_form_choices(form, rule=None):
     users = [(0, 'Any')] + [(u.id, u.username) for u in
-                            User.query.order_by(User.username).all()]
+                            User.query.filter(User.is_active.is_(True),
+                                              User.is_staff == True)
+                            .order_by(User.username).all()]
     groups = [(0, 'None')] + [(g.id, g.name) for g in
                               Group.query.order_by(Group.name).all()]
     form.submitter_id.choices = users
@@ -1526,7 +1539,7 @@ def audit_retention():
 @admin_required
 def download_audit_export(filename):
     """Download a previously generated audit archive (M7)."""
-    if not re.fullmatch(r'audit_export_\d{8}_\d{6}\.csv', filename):
+    if not re.fullmatch(r'audit_export_\d{8}_\d{12}\.csv', filename):
         abort(404)
     from app.audit_retention import export_dir
 

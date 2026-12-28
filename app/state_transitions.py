@@ -56,6 +56,11 @@ def validate_transition(case, new_state_id, actor, reason=''):
     """Return (allowed, message) for a requested state change."""
     if new_state_id == case.state_id:
         return True, ''
+    if new_state_id is None:
+        return False, 'Target state is not available'
+    target_state = CaseState.query.get(new_state_id)
+    if target_state is None or target_state.hidden:
+        return False, 'Target state is not available'
     rule = _rule_for(case.state_id, new_state_id)
     if rule is None:
         # Legacy behaviour: any visible state is allowed, but a reason is

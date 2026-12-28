@@ -49,8 +49,17 @@ def apply_routing(case, *, overwrite=False, actor=None, audit=True):
         group = Group.query.filter_by(name='Triage').first()
     if group is not None and (overwrite or case.assignment_group_id is None):
         case.assignment_group_id = group.id
-    if assignee is not None and (overwrite or case.assigned_to_id is None):
-        case.assigned_to_id = assignee.id
+    if (assignee is not None and assignee.is_active and assignee.is_staff
+            and (overwrite or case.assigned_to_id is None)):
+        target_group = case.assignment_group_id
+        assignee_ok = (assignee.is_admin or target_group is None
+                       or any(g.id == target_group for g in assignee.groups))
+        if assignee_ok:
+            case.assigned_to_id = assignee.id
+        else:
+            assignee = None
+    else:
+        assignee = None
     case.routing_rule_id = rule.id if rule else None
     if audit:
         log_audit(
