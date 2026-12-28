@@ -6,6 +6,13 @@ Python + Flask with SQLite by default (SQLAlchemy makes another backend possible
 Gunicorn is supported for larger installs, and a Docker Compose stack is included
 for single-host deploys; see [Deployment](#deployment).
 
+## Guides
+
+- [Staff guide](docs/staff-guide.md): daily work with cases, saved views, tags,
+  clocks, reports, notifications and API tokens.
+- [Admin guide](docs/admin-guide.md): users, groups, routing, SLA policies,
+  escalation, inbound mail review, webhooks, scheduled reports and audit tools.
+
 ## Features
 
 | Area | What it does |
@@ -29,7 +36,10 @@ for single-host deploys; see [Deployment](#deployment).
 | Email & notifications (M3/M18/L6) | In-app notifications with preferences, SMTP notifications with explicit delivery status, admin test email, filterable outbox with resend, editable/previewable email templates and optional at-rest encryption enforcement |
 | Email (L4) | Outgoing mail via SMTP: assignment notices, comments, SLA events, resolution summaries, "email customer" from a case. On-behalf submissions can supply a validated customer address separate from the display name; legacy address-like names still work |
 | Inbound mail (H15) | Optional IMAP worker turns replies into case comments: per-case `Reply-To` tokens, `[Case #N]` subject tags or `In-Reply-To` Message-IDs route them, duplicates are dropped by Message-ID, supported attachments are stored with L5 metadata, and received mail is shown with direction/sender/body on the case page. Unmatched messages wait in **Admin → Inbound Mail Review**. Disabled unless explicitly enabled |
-| Automation and workflow | Personal API tokens and bearer-authenticated `/api/v1` endpoints, signed outbound webhooks (HMAC-SHA256), saved case views, tags, comment/attachment search, case watchers and staff `@mentions`, extra named case clocks, SLA policies by priority/type/service tier/customer, escalation rules, workload view, least-load/round-robin routing, quick customer updates, report trends/period comparison/definitions/as-of dates, and scheduled CSV reports |
+| API and webhooks | Personal API tokens and bearer-authenticated `/api/v1` case endpoints, plus signed outbound webhooks (HMAC-SHA256). Webhook events: `case.created`, `case.assigned`, `case.commented`, `case.state_changed`, `case.resolved`, `case.reopened`, `case.transferred`, `case.breached` or all events |
+| Case workflow tools | Saved case views (personal or shared with staff), tags, comment and attachment search, case watchers, staff `@mentions`, extra named case clocks, and quick customer updates |
+| SLA automation and workload | SLA policies by priority/type/service tier/customer, escalation rules by threshold and recipient role, workload view, and least-load/round-robin routing strategies |
+| Extra reporting | Report trends, period comparison, metric definitions, as-of dates, and scheduled CSV reports by email |
 | Display preferences | Dark, light and high-contrast themes, per-user display timezone, visible SLA/OLA status text and accessible labels; Bootstrap and Font Awesome assets are vendored locally so the UI works offline |
 
 ### Inventory (N1)
