@@ -1,16 +1,19 @@
 import csv
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timezone
 from math import ceil, floor
 
 from flask import Blueprint, render_template, request, redirect, url_for, flash
 from flask_login import login_required, current_user
 
 from app import db
-from app.business_hours import org_business_hours_elapsed
+from app.business_hours import (_as_utc_naive, _zone,
+                                org_business_hours_elapsed)
 from app.csv_utils import csv_response
-from app.models import Case, Comment, SLAEvent, CaseType, Group, User
+from app.models import (Case, Comment, SLAEvent, CaseType, Group,
+                        OrgSetting, User)
 from app.routes.cases import _date_filter, _live
+from app.access import scope_cases_for_staff, user_group_ids
 from app.sla import get_sla_remaining_hours
 
 reports_bp = Blueprint('reports', __name__, url_prefix='/reports')
@@ -39,12 +42,16 @@ def _breached_case_ids(case_ids=None):
 def _bucket_label(dt, granularity):
     if dt is None:
         return None
+    # Report buckets follow the organization's business timezone, not UTC.
+    org = OrgSetting.get()
+    local = _as_utc_naive(dt).replace(tzinfo=timezone.utc).astimezone(
+        _zone(org.business_timezone if org else 'UTC'))
     if granularity == 'daily':
-        return dt.strftime('%Y-%m-%d')
+        return local.strftime('%Y-%m-%d')
     if granularity == 'weekly':
-        iso = dt.isocalendar()
+        iso = local.isocalendar()
         return f"{iso[0]}-W{iso[1]:02d}"
-    return dt.strftime('%Y-%m')
+    return local.strftime('%Y-%m')
 
 
 def _volume_series(cases, granularity):
@@ -105,9 +112,14 @@ def _resolve_times(cases):
 
 def _first_response_comment(case):
     # M6: workflow comments ("Case resolved", state changes, bulk actions) and
-    # internal staff notes are not a customer-facing first response.
+    # internal staff notes are not a customer-facing first response. A
+    # response must come from staff, not from the submitter.
     return (Comment.query
-            .filter_by(case_id=case.id, is_internal=False, is_system=False)
+            .join(User, Comment.user_id == User.id)
+            .filter(Comment.case_id == case.id,
+                    Comment.is_internal.is_(False),
+                    Comment.is_system.is_(False),
+                    User.is_staff.is_(True))
             .order_by(Comment.created_date.asc())
             .first())
 
@@ -187,9 +199,13 @@ def _report_data(cases, granularity):
     scored = [c for c in cases if _sla_target_hours(c) > 0]
     breached = [c for c in scored if c.id in breach_ids]
     buckets = _sla_buckets(scored, breach_ids)
-    compliant_total = len(scored)
+    # Compliance is measured on finished (resolved) cases only. Open cases
+    # are still counted in the open-breach and at-risk figures below.
+    scored_resolved = [c for c in scored if c.status == 'resolved']
+    compliant_total = len(scored_resolved)
     breached_count = len(breached)
-    compliant_ok = compliant_total - breached_count
+    compliant_ok = compliant_total - sum(
+        1 for c in scored_resolved if c.id in breach_ids)
     compliance_rate = (compliant_ok / compliant_total * 100) if compliant_total else None
 
     resolve_times = _resolve_times(resolved)
@@ -229,6 +245,7 @@ def _args():
 
 def _filtered_query(args):
     query = Case.query if args.get('include_deleted') == '1' else _live(Case.query)
+    query = scope_cases_for_staff(query, current_user)
 
     def _int(key):
         value = args.get(key, '')
@@ -291,6 +308,17 @@ def _drill_url(kind, label, args):
                      'agent': 'assigned_to'}
         params = {'q': label, 'field': field_map.get(kind, 'all'), 'resolved': '1'}
     params.update(date_from=args.get('date_from', ''), date_to=args.get('date_to', ''))
+    for key in ('priority', 'case_type', 'include_deleted'):
+        if args.get(key):
+            params[key] = args[key]
+    if kind not in ('group',) and args.get('group_id'):
+        params['group_id'] = args['group_id']
+    if kind not in ('agent',) and args.get('assignee_id'):
+        params['assignee_id'] = args['assignee_id']
+    if kind not in ('status',) and args.get('status'):
+        params['status'] = args['status']
+    if kind not in ('type',) and args.get('case_type'):
+        params['case_type'] = args['case_type']
     return url_for('cases.all_cases', **{k: v for k, v in params.items() if v})
 
 
@@ -303,7 +331,12 @@ def _bar_items(counter, kind, args):
 
 def _filter_options():
     with db.session.no_autoflush:
-        groups = Group.query.order_by(Group.name).all()
+        if current_user.is_admin:
+            groups = Group.query.order_by(Group.name).all()
+        else:
+            groups = Group.query.filter(
+                Group.id.in_(user_group_ids(current_user) or [-1])
+            ).order_by(Group.name).all()
         agents = User.query.filter(User.is_staff.is_(True),
                                    User.is_active.is_(True)).order_by(User.username).all()
         types = [row[0] for row in db.session.query(Case.case_type)
