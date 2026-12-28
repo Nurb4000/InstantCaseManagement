@@ -10,7 +10,7 @@ Gunicorn is supported for larger installs. A Docker Compose stack is included fo
 - [Staff guide](docs/staff-guide.md) — daily case work, search, tags, saved views, clocks, reports and API tokens.
 - [Admin guide](docs/admin-guide.md) — users, groups, routing, SLA policies, escalation, inbound mail, webhooks and audit tools.
 - [Developer and contributor guide](docs/developer-guide.md) — local setup, tests, migrations, architecture, full configuration reference and deployment details.
-
+tin
 ## Main features
 
 | Area | What it does |
@@ -147,6 +147,14 @@ Inside a case
 <img width="1045" height="888" alt="image" src="https://github.com/user-attachments/assets/b004eb26-14e7-4fcf-a472-dedc83a31ae7" />
 Case Submission
 <img width="1026" height="653" alt="image" src="https://github.com/user-attachments/assets/b46053f7-de0f-4287-b404-343bb8dfe4c4" />
+Full case review/search/export
+<img width="1417" height="666" alt="image" src="https://github.com/user-attachments/assets/6af853af-4b52-4651-9b18-179eceb560c9" />
+LLM Chat
+<img width="1459" height="845" alt="image" src="https://github.com/user-attachments/assets/1e1763f7-d0b4-4606-902b-25190bef48b6" />
+Team workload summary
+<img width="1411" height="374" alt="image" src="https://github.com/user-attachments/assets/a59f1800-03ed-47ad-9509-a7e99aee2368" />
+
+
 
 
 
