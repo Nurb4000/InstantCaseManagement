@@ -29,12 +29,10 @@ from app.attachments import (ALLOWED_EXTENSIONS, allowed_file,
 from app.audit import log_audit
 from app.routing import apply_routing
 from app.state_transitions import apply_state_change
+from app.access import (user_group_ids, can_view_case, can_manage_case,
+                        scope_cases_for_staff)
 
 cases_bp = Blueprint('cases', __name__)
-
-
-def user_group_ids(user):
-    return [g.id for g in user.groups]
 
 
 def _inventory_item_choices(selected_id=None):
@@ -97,11 +95,20 @@ def _search_filter(query, q, field='all'):
     return query.filter(db.or_(*field_map.values()))
 
 
+def _parse_date(value):
+    try:
+        return datetime.strptime(value, '%Y-%m-%d')
+    except (TypeError, ValueError):
+        return None
+
+
 def _date_filter(query, date_from, date_to):
-    if date_from:
-        query = query.filter(Case.created_date >= datetime.strptime(date_from, '%Y-%m-%d'))
-    if date_to:
-        query = query.filter(Case.created_date <= datetime.strptime(date_to, '%Y-%m-%d') + timedelta(days=1))
+    start = _parse_date(date_from) if date_from else None
+    if start is not None:
+        query = query.filter(Case.created_date >= start)
+    end = _parse_date(date_to) if date_to else None
+    if end is not None:
+        query = query.filter(Case.created_date < end + timedelta(days=1))
     return query
 
 
@@ -120,16 +127,16 @@ def _per_page(default=25):
     return max(1, min(100, value))
 
 
-def _page_number():
+def _page_number(param='page', default=1):
     try:
-        return max(1, int(request.args.get('page', 1)))
+        return max(1, int(request.args.get(param, default)))
     except (TypeError, ValueError):
-        return 1
+        return default
 
 
-def _case_page(query, per_page=None):
+def _case_page(query, per_page=None, page=None):
     """Paginate a case query, preserving filter args in template links."""
-    return query.paginate(page=_page_number(),
+    return query.paginate(page=page or _page_number(),
                           per_page=per_page or _per_page(), error_out=False)
 
 
@@ -218,16 +225,26 @@ def _candidate_tokens(title, description):
     return sorted(tokens, key=lambda t: (-len(t), t))[:8]
 
 
-def _duplicate_candidates(title, description):
+def _duplicate_candidates(title, description, user=None):
     """Active cases that share a token with the new submission.
 
     The date/status filters and token predicates are index-friendly; the
-    fuzzy comparisons below only run over this small result set.
+    fuzzy comparisons below only run over this small result set. Non-staff
+    submitters only compare against their own cases; staff compare against
+    cases in their groups unless they are admins.
     """
     tokens = _candidate_tokens(title, description)
     if not tokens:
         return []
-    query = _live(Case.query).filter(or_(
+    query = _live(Case.query)
+    if user is not None:
+        if user.is_admin:
+            pass
+        elif user.is_staff:
+            query = scope_cases_for_staff(query, user)
+        else:
+            query = query.filter(Case.user_id == user.id)
+    query = query.filter(or_(
         Case.created_date.is_(None),
         Case.created_date >= datetime.utcnow() - timedelta(days=_F6_LOOKBACK_DAYS),
     ))
@@ -242,12 +259,12 @@ def _duplicate_candidates(title, description):
     ).limit(_F6_MAX_CANDIDATES).all()
 
 
-def _find_duplicate_cases(title, description):
+def _find_duplicate_cases(title, description, user=None):
     """All active near-duplicates of the given title/description (M2)."""
     n_title = _norm_text(title)
     n_desc = _norm_text(description)
     matches = []
-    for case in _duplicate_candidates(title, description):
+    for case in _duplicate_candidates(title, description, user=user):
         c_title = _norm_text(case.title)
         if n_title and _looks_duplicate(n_title, c_title, _F6_TITLE_RATIO, _F6_TITLE_JACCARD):
             matches.append(case)
@@ -258,9 +275,9 @@ def _find_duplicate_cases(title, description):
     return matches
 
 
-def _find_duplicate_case(title, description):
+def _find_duplicate_case(title, description, user=None):
     """Backwards-compatible first-match helper used by the import path."""
-    matches = _find_duplicate_cases(title, description)
+    matches = _find_duplicate_cases(title, description, user=user)
     return matches[0] if matches else None
 
 
@@ -405,18 +422,21 @@ def dashboard():
         assigned_page = _case_page(_base(_live(Case.query).filter(
             Case.assigned_to_id == current_user.id,
             Case.status != 'resolved'
-        )).order_by(Case.created_date.desc()))
+        )).order_by(Case.created_date.desc()),
+            page=_page_number('assigned_page', _page_number()))
         unassigned_page = _case_page(_base(_live(Case.query).filter(
             Case.assignment_group_id.in_(group_ids) if group_ids else db.false(),
             Case.assigned_to_id == None,
             Case.status != 'resolved'
-        )).order_by(Case.created_date.desc()))
+        )).order_by(Case.created_date.desc()),
+            page=_page_number('unassigned_page'))
         team_page = _case_page(_base(_live(Case.query).filter(
             Case.assignment_group_id.in_(group_ids) if group_ids else db.false(),
             Case.assigned_to_id != None,
             Case.assigned_to_id != current_user.id,
             Case.status != 'resolved'
-        )).order_by(Case.created_date.desc()))
+        )).order_by(Case.created_date.desc()),
+            page=_page_number('team_page'))
         ola_colors = {}
         ola_times = {}
         sla_colors = {}
@@ -471,10 +491,31 @@ def all_cases():
     date_from = request.args.get('date_from', '')
     date_to = request.args.get('date_to', '')
     show_resolved = request.args.get('resolved', '0') == '1'
-    query = _live(Case.query)
+    include_deleted = request.args.get('include_deleted') == '1'
+    group_id = request.args.get('group_id', type=int)
+    case_type = request.args.get('case_type', '').strip()
+    priority = request.args.get('priority', '').strip().upper()
+    status_filter = request.args.get('status', '').strip().lower()
+    assignee_raw = request.args.get('assignee_id', '').strip()
+
+    query = Case.query if include_deleted else _live(Case.query)
+    query = scope_cases_for_staff(query, current_user)
     if not show_resolved:
         query = query.filter(Case.status != 'resolved')
+    if group_id:
+        query = query.filter(Case.assignment_group_id == group_id)
+    if assignee_raw == 'unassigned':
+        query = query.filter(Case.assigned_to_id.is_(None))
+    elif assignee_raw.isdigit():
+        query = query.filter(Case.assigned_to_id == int(assignee_raw))
+    if case_type:
+        query = query.filter(Case.case_type == case_type)
+    if priority:
+        query = query.filter(Case.priority == priority)
+    if status_filter:
+        query = query.filter(Case.status == status_filter)
     query = _date_filter(_search_filter(query, q, field), date_from, date_to)
+
     # M6: report drill-down for an SLA bucket (breached/at risk/on track/met).
     sla_bucket = request.args.get('sla_bucket', '')
     if sla_bucket:
@@ -508,8 +549,12 @@ def all_cases():
         Group.query.filter(Group.id.in_(user_group_ids(current_user))).order_by(Group.name).all()
     list_params = {'q': q, 'field': field, 'date_from': date_from,
                    'date_to': date_to, 'resolved': 1 if show_resolved else 0}
-    if sla_bucket:
-        list_params['sla_bucket'] = sla_bucket
+    for key, value in (('sla_bucket', sla_bucket), ('group_id', group_id),
+                       ('assignee_id', assignee_raw), ('case_type', case_type),
+                       ('priority', priority), ('status', status_filter),
+                       ('include_deleted', '1' if include_deleted else '')):
+        if value:
+            list_params[key] = value
     return render_template('admin/cases.html', cases=cases,
                             case_page=case_page, list_params=list_params,
                             show_resolved=show_resolved,
@@ -722,7 +767,7 @@ def export_all_cases():
     if not current_user.is_staff:
         return redirect(url_for('cases.dashboard'))
     show_resolved = request.args.get('resolved', '0') == '1'
-    query = _live(Case.query)
+    query = scope_cases_for_staff(_live(Case.query), current_user)
     if not show_resolved:
         query = query.filter(Case.status != 'resolved')
     return _stream_case_csv(
@@ -758,7 +803,8 @@ def submit_case():
         # F6/M2: surface possible duplicates with links, then let the submitter
         # explicitly override with a reason. The override keeps a link back to
         # the case it resembles so staff can review or merge it later.
-        duplicates = _find_duplicate_cases(form.title.data, form.description.data)
+        duplicates = _find_duplicate_cases(form.title.data, form.description.data,
+                                            user=current_user)
         confirmed = request.form.get('confirm_duplicate') == '1'
         if duplicates and not confirmed:
             flash(
@@ -812,10 +858,10 @@ def submit_case():
 @login_required
 def edit_case(case_id):
     case = _load_case(case_id)
-    if not current_user.is_staff and case.user_id != current_user.id:
+    if not can_view_case(current_user, case):
         flash('Access denied')
         return redirect(url_for('cases.dashboard'))
-    if not current_user.is_staff and case.user_id == current_user.id and case.status != 'open':
+    if not current_user.is_staff and case.status == 'resolved':
         flash('Cannot edit a resolved case')
         return redirect(url_for('cases.view_case', case_id=case_id))
 
@@ -889,14 +935,14 @@ def edit_case(case_id):
 @login_required
 def view_case(case_id):
     case = _load_case(case_id)
-    if not current_user.is_staff and case.user_id != current_user.id:
+    if not can_view_case(current_user, case):
         flash('Access denied')
         return redirect(url_for('cases.dashboard'))
 
     comment_form = CommentForm()
     assign_form = AssignForm()
 
-    if current_user.is_staff and (current_user.is_admin or case.assignment_group_id in user_group_ids(current_user)):
+    if can_manage_case(current_user, case):
         if current_user.is_admin:
             group_users = User.query.filter_by(is_staff=True, is_active=True).order_by(User.username).all()
         else:
@@ -942,7 +988,7 @@ def view_case(case_id):
 @login_required
 def add_comment(case_id):
     case = _load_case(case_id)
-    if not current_user.is_staff and case.user_id != current_user.id:
+    if not can_view_case(current_user, case):
         flash('Access denied')
         return redirect(url_for('cases.dashboard'))
     form = CommentForm()
@@ -991,6 +1037,9 @@ def assign_case(case_id):
         flash('Access denied')
         return redirect(url_for('cases.dashboard'))
     case = _load_case(case_id)
+    if not can_manage_case(current_user, case):
+        flash('You are not a member of this case\'s group')
+        return redirect(url_for('cases.view_case', case_id=case_id))
     form = AssignForm()
     if current_user.is_admin:
         group_users = User.query.filter_by(is_staff=True, is_active=True).order_by(User.username).all()
@@ -1004,7 +1053,7 @@ def assign_case(case_id):
     form.assigned_to.choices = [(u.id, u.username) for u in group_users]
     if form.validate_on_submit():
         user = User.query.get(form.assigned_to.data)
-        if user and not user.is_active:
+        if user and (not user.is_active or not user.is_staff):
             user = None
         if user:
             assigned = False
@@ -1041,6 +1090,12 @@ def resolve_case(case_id):
     if not current_user.is_staff:
         flash('Access denied')
         return redirect(url_for('cases.dashboard'))
+    if not can_manage_case(current_user, case):
+        flash('You are not a member of this case\'s group')
+        return redirect(url_for('cases.view_case', case_id=case_id))
+    if case.status == 'resolved':
+        flash('Case is already resolved')
+        return redirect(url_for('cases.view_case', case_id=case_id))
     if case.assigned_to_id != current_user.id:
         flash('Only the assigned staff member can resolve this case')
         return redirect(url_for('cases.view_case', case_id=case_id))
@@ -1053,11 +1108,13 @@ def resolve_case(case_id):
         content=f'Case resolved: {reason}',
         user_id=current_user.id,
         case_id=case_id,
+        is_system=True,
     )
     db.session.add(comment)
     case.resolved_date = datetime.utcnow()
     case.status = 'resolved'
     db.session.commit()
+    stop_ola(case)
     stop_sla(case)
     log_audit('case_resolve', target_type='Case', target_id=case.id,
               details=f'by={current_user.username} reason="{reason}"')
@@ -1090,6 +1147,9 @@ def _perform_reopen(case, reason, actor):
     # A reopen is a fresh resolution cycle: restart the resolution clock, plus
     # the pickup clock while the case remains unassigned.
     start_sla(case)
+    state = CaseState.query.get(case.state_id) if case.state_id else None
+    if state is not None and state.pauses_sla:
+        pause_sla(case, reason=state.name)
     if case.assigned_to_id is None:
         start_ola(case)
 
@@ -1110,7 +1170,7 @@ def reopen_case(case_id):
     if not current_user.is_staff:
         flash('Access denied')
         return redirect(url_for('cases.dashboard'))
-    if not current_user.is_admin and case.assignment_group_id not in user_group_ids(current_user):
+    if not can_manage_case(current_user, case):
         flash('You are not a member of this case\'s group')
         return redirect(url_for('cases.view_case', case_id=case_id))
     if case.status != 'resolved':
@@ -1133,11 +1193,11 @@ def take_case(case_id):
     if not current_user.is_staff:
         flash('Access denied')
         return redirect(url_for('cases.dashboard'))
-    if not current_user.is_admin and case.assignment_group_id not in user_group_ids(current_user):
+    if not can_manage_case(current_user, case):
         flash('You are not a member of this case\'s group')
         return redirect(url_for('cases.view_case', case_id=case_id))
-    if case.status != 'open':
-        flash('Only open cases can be assigned')
+    if case.status == 'resolved':
+        flash('Resolved cases cannot be taken')
         return redirect(url_for('cases.view_case', case_id=case_id))
     case.assigned_to_id = current_user.id
     stop_ola(case)
@@ -1166,7 +1226,7 @@ def transfer_case(case_id):
     if not current_user.is_admin and target_group not in current_user.groups:
         flash('You can only transfer cases to groups you belong to')
         return redirect(url_for('cases.view_case', case_id=case_id))
-    if not current_user.is_admin and case.assignment_group_id not in user_group_ids(current_user):
+    if not can_manage_case(current_user, case):
         flash('You are not a member of this case\'s current group')
         return redirect(url_for('cases.view_case', case_id=case_id))
     case.assignment_group_id = group_id
@@ -1194,6 +1254,9 @@ def merge_duplicate(case_id):
         flash('Access denied')
         return redirect(url_for('cases.dashboard'))
     primary = _load_case(case_id)
+    if not can_manage_case(current_user, primary):
+        flash('You can only merge cases in your groups')
+        return redirect(url_for('cases.view_case', case_id=case_id))
     duplicate_id = request.form.get('duplicate_id', type=int)
     reason = (request.form.get('merge_reason') or '').strip()
     if not duplicate_id or duplicate_id == primary.id:
@@ -1214,9 +1277,11 @@ def merge_duplicate(case_id):
 
     # Files are stored under UUIDs, so only the DB ownership needs to move.
     for model in (Comment, Attachment, OLAEvent, SLAEvent, EmailLog,
-                  Notification):
+                  Notification, CaseStateHistory):
         model.query.filter_by(case_id=duplicate.id).update(
             {'case_id': primary.id}, synchronize_session=False)
+    KnowledgeArticle.query.filter_by(source_case_id=duplicate.id).update(
+        {'source_case_id': primary.id}, synchronize_session=False)
     # Keep any further overrides pointing at the surviving case.
     Case.query.filter_by(duplicate_of_id=duplicate.id).update(
         {'duplicate_of_id': primary.id}, synchronize_session=False)
@@ -1241,7 +1306,7 @@ def duplicate_review():
     if not current_user.is_staff:
         flash('Access denied')
         return redirect(url_for('cases.dashboard'))
-    overrides = _live(Case.query).filter(
+    overrides = scope_cases_for_staff(_live(Case.query), current_user).filter(
         Case.duplicate_of_id.isnot(None)).order_by(Case.created_date.desc()).all()
     reasons = {}
     for override in overrides:
@@ -1257,7 +1322,7 @@ def duplicate_review():
 @login_required
 def upload_attachment(case_id):
     case = _load_case(case_id)
-    if not current_user.is_staff and case.user_id != current_user.id:
+    if not can_view_case(current_user, case):
         flash('Access denied')
         return redirect(url_for('cases.dashboard'))
     if 'file' not in request.files:
@@ -1309,6 +1374,9 @@ def email_customer(case_id):
     if not current_user.is_staff:
         flash('Access denied')
         return redirect(url_for('cases.dashboard'))
+    if not can_manage_case(current_user, case):
+        flash('You are not a member of this case\'s group')
+        return redirect(url_for('cases.view_case', case_id=case_id))
     from app.email import send_email_result, render_named_template
     subject = request.form.get('subject', '').strip()
     body = request.form.get('body', '').strip()
@@ -1350,7 +1418,7 @@ def email_customer(case_id):
 def download_attachment(attachment_id):
     attachment = Attachment.query.get_or_404(attachment_id)
     case = _load_case(attachment.case_id)
-    if not current_user.is_staff and case.user_id != current_user.id:
+    if not can_view_case(current_user, case):
         flash('Access denied')
         return redirect(url_for('cases.dashboard'))
     if attachment.deleted_at is not None:
@@ -1367,7 +1435,7 @@ def download_attachment(attachment_id):
 def delete_attachment(case_id, attachment_id):
     """L5: owner/staff removal keeps an audit trail and defers file deletion."""
     case = _load_case(case_id)
-    if not current_user.is_staff and case.user_id != current_user.id:
+    if not can_view_case(current_user, case):
         flash('Access denied')
         return redirect(url_for('cases.dashboard'))
     attachment = Attachment.query.filter_by(
@@ -1516,6 +1584,11 @@ def bulk_action():
         if not new_state_id:
             flash('No state selected')
             return redirect(url_for('cases.all_cases', **_preserve_params()))
+        target_state = CaseState.query.filter_by(
+            id=new_state_id, hidden=False).first()
+        if target_state is None:
+            flash('Select a valid visible state', 'error')
+            return redirect(url_for('cases.all_cases', **_preserve_params()))
         failed_messages = []
         for case in candidates:
             if not _authorized(case):
@@ -1524,7 +1597,7 @@ def bulk_action():
             old_state_id = case.state_id
             # M10: same transition guard and history as the single-case edit.
             applied, message = apply_state_change(
-                case, new_state_id, current_user, reason,
+                case, target_state.id, current_user, reason,
                 audit_action='case_bulk_state',
                 comment_prefix='Bulk state change')
             if not applied:
@@ -1566,7 +1639,7 @@ def bulk_action():
             if not _authorized(case):
                 counts['not_authorized'] += 1
                 continue
-            if case.assigned_to_id != current_user.id:
+            if case.status == 'resolved' or case.assigned_to_id != current_user.id:
                 counts['condition_failed'] += 1
                 continue
             last_comment = Comment.query.filter_by(case_id=case.id).order_by(Comment.created_date.desc()).first()
@@ -1575,6 +1648,7 @@ def bulk_action():
             case.resolved_date = datetime.utcnow()
             case.status = 'resolved'
             db.session.commit()
+            stop_ola(case)
             stop_sla(case)
             if not notify_resolution(case, reason, last_comment=last_comment):
                 notify_failures += 1
@@ -1789,13 +1863,17 @@ def _import_plan(rows):
                          'detail': f'near-duplicate of line {previous["line"]} '
                                    f'in this import'})
             continue
-        seen.append({'line': idx, 'title': n_title, 'desc': n_desc})
-
         submitter = _resolve_user(row.get('Submitted By'))
         if submitter is None:
             plan.append({'line': idx, 'title': title, 'action': 'skip',
                          'detail': f'submitter "{row.get("Submitted By")}" not found'})
             continue
+        assignee_name = (row.get('Assigned To') or '').strip()
+        if assignee_name and _resolve_user(assignee_name, staff_only=True) is None:
+            plan.append({'line': idx, 'title': title, 'action': 'skip',
+                         'detail': f'assignee "{assignee_name}" not found or not active staff'})
+            continue
+        seen.append({'line': idx, 'title': n_title, 'desc': n_desc})
         plan.append({'line': idx, 'title': title, 'action': 'create',
                      'detail': f'submitter={submitter.username}',
                      'row': row, 'fields': fields,
@@ -1835,7 +1913,7 @@ def _execute_import_plan(plan, actor):
             category = _resolve_or_create_category(row.get('Category'))
             group = _resolve_or_create_group(row.get('Group'))
             state = _resolve_or_create_state(row.get('State'))
-            assignee = _resolve_user(row.get('Assigned To'))
+            assignee = _resolve_user(row.get('Assigned To'), staff_only=True)
             status = fields['status']
 
             started_at = fields.get('created_date') or datetime.utcnow()
@@ -1951,7 +2029,11 @@ def _uploaded_csv_text():
     if not file.filename.endswith('.csv'):
         flash('Only CSV files are accepted')
         return None
-    return file.read().decode('utf-8-sig')
+    try:
+        return file.read().decode('utf-8-sig')
+    except UnicodeDecodeError:
+        flash('The CSV file must use UTF-8 encoding', 'error')
+        return None
 
 
 @cases_bp.route('/admin/cases/import', methods=['GET', 'POST'])
@@ -2037,14 +2119,16 @@ def import_errors():
     return csv_response(rows, 'case_import_errors.csv')
 
 
-def _resolve_user(value):
+def _resolve_user(value, *, staff_only=False):
     if not value or not value.strip():
         return None
-    user = User.query.filter(db.or_(
+    query = User.query.filter(db.or_(
         User.username.ilike(value.strip()),
         User.email.ilike(value.strip()),
-    )).first()
-    return user
+    ))
+    if staff_only:
+        query = query.filter(User.is_staff == True, User.is_active.is_(True))
+    return query.first()
 
 
 def _resolve_or_create_type(name):
