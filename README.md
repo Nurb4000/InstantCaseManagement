@@ -48,6 +48,7 @@ Open `http://localhost:5000`.
 
 The first admin is created only when `ADMIN_CREATE` is on and `ADMIN_PASSWORD` is strong.
 A strong password has 6 or more characters, with upper and lower case letters, a number and a symbol.
+Put `ADMIN_PASSWORD` in single quotes in `.env` so a `$` stays literal.
 Set `ADMIN_CREATE=false` after the admin exists.
 
 For a multi-worker or production install, set `INIT_DB_ON_START=0`, run migrations as a release step, and keep the scheduler in one process only.

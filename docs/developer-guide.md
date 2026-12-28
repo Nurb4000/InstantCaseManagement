@@ -222,7 +222,7 @@ The app refuses to start in production with a short or placeholder `SECRET_KEY`.
 | `SCHEDULER_ENABLED` | true | Set `0` in web workers so only one scheduler process runs jobs. |
 | `INIT_DB_ON_START` | true | Set `0` when a release step runs migrations and seed. |
 | `ADMIN_CREATE` | false | Create the initial admin on startup. |
-| `ADMIN_PASSWORD` | *(unset)* | Password for that initial admin. Must be strong. |
+| `ADMIN_PASSWORD` | *(unset)* | Password for that initial admin. Must be strong. Use single quotes in `.env` if it contains `$`. |
 | `ALLOW_SELF_REGISTRATION` | true | Set to `false` to require admin-created accounts. |
 | `MARKETING_ENABLED` | false | Show the features list on the public landing and login pages. |
 | `FLASK_DEBUG` | false | Flask debug mode. |
