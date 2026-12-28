@@ -410,7 +410,9 @@ def purge_expired_cases(retention_days=None, actor_name=None):
 def index():
     if current_user.is_authenticated:
         return redirect(url_for('cases.dashboard'))
-    marketing_enabled = os.environ.get('MARKETING_ENABLED', 'true').lower() in ('1', 'true', 'yes')
+    # The feature list on the public sign-in page is hidden by default.
+    # Set MARKETING_ENABLED=true to show it.
+    marketing_enabled = os.environ.get('MARKETING_ENABLED', 'false').lower() in ('1', 'true', 'yes')
     return render_template('index.html', marketing_enabled=marketing_enabled)
 
 
