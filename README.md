@@ -28,7 +28,9 @@ for single-host deploys; see [Deployment](#deployment).
 | Knowledge base & chat (F11/M14/M15/M16/L1) | Admin-authored articles, promotion of resolved cases to drafts, llama.cpp chat grounded in published articles (and resolved cases for staff), configurable model/prompts, an admin-only backend health probe, per-user server-side conversations with retention and deletion, cached BM25 retrieval with configurable caps/caching, an admin retrieval-diagnostics panel, and clickable source links on grounded answers; 2FA setup offers a scannable QR alongside the manual key |
 | Email & notifications (M3/M18/L6) | In-app notifications with preferences, SMTP notifications with explicit delivery status, admin test email, filterable outbox with resend, editable/previewable email templates and optional at-rest encryption enforcement |
 | Email (L4) | Outgoing mail via SMTP: assignment notices, comments, SLA events, resolution summaries, "email customer" from a case. On-behalf submissions can supply a validated customer address separate from the display name; legacy address-like names still work |
-| Inbound mail (H15) | Optional IMAP worker turns replies into case comments: `[Case #N]` subject tags or `In-Reply-To` Message-IDs route them, duplicates are dropped by Message-ID, supported attachments are stored with L5 metadata, and received mail is shown with direction/sender/body on the case page. Disabled unless explicitly enabled |
+| Inbound mail (H15) | Optional IMAP worker turns replies into case comments: per-case `Reply-To` tokens, `[Case #N]` subject tags or `In-Reply-To` Message-IDs route them, duplicates are dropped by Message-ID, supported attachments are stored with L5 metadata, and received mail is shown with direction/sender/body on the case page. Unmatched messages wait in **Admin → Inbound Mail Review**. Disabled unless explicitly enabled |
+| Automation and workflow | Personal API tokens and bearer-authenticated `/api/v1` endpoints, signed outbound webhooks (HMAC-SHA256), saved case views, tags, comment/attachment search, case watchers and staff `@mentions`, extra named case clocks, SLA policies by priority/type/service tier/customer, escalation rules, workload view, least-load/round-robin routing, quick customer updates, report trends/period comparison/definitions/as-of dates, and scheduled CSV reports |
+| Display preferences | Dark, light and high-contrast themes, per-user display timezone, visible SLA/OLA status text and accessible labels; Bootstrap and Font Awesome assets are vendored locally so the UI works offline |
 
 ### Inventory (N1)
 
@@ -149,7 +151,26 @@ Response: `{ "page": 1, "per_page": 20, "total": 42, "pages": 3, "cases": [...] 
 Staff only see cases in their groups; everyone else sees only cases they
 submitted. Soft-deleted cases are excluded.
 
+### Token API (`/api/v1`)
+
+Create a token under **Account → API Tokens**. Send it as
+`Authorization: Bearer <token>`. Tokens are stored as SHA-256 hashes and can be
+revoked. Endpoints: `GET /api/v1/cases`, `POST /api/v1/cases`,
+`GET /api/v1/cases/<id>`, `POST /api/v1/cases/<id>/comments`,
+`POST /api/v1/cases/<id>/assign`, `POST /api/v1/cases/<id>/state`, and
+`POST /api/v1/cases/<id>/resolve`. Permissions follow the normal group rules.
+
+Admins can register webhook URLs under **Admin → Webhooks**. Events are sent as
+JSON with `X-Case-Event` and `X-Case-Signature: sha256=<hmac>` headers.
+
 ## Deployment
+
+### Upgrade notes
+
+Run `flask --app run db upgrade` before starting the new version. The roadmap
+migration adds new tables/columns only; `flask --app run db downgrade` reverses
+it by dropping those new objects, so back up the database and uploads first if
+you need a rollback path. Existing URLs and data stay compatible.
 
 ### Docker Compose (N2)
 

@@ -51,6 +51,11 @@
                             {% endfor %}
                         </div>
                         <div class="col-md-4 mb-3">
+                            {{ form.service_tier.label(class="form-label") }}
+                            {{ form.service_tier(class="form-control", placeholder="Optional service tier") }}
+                            {% for error in form.service_tier.errors %}
+                                <div class="invalid-feedback d-block">{{ error }}</div>
+                            {% endfor %}
                             {{ form.priority.label(class="form-label") }}
                             {{ form.priority(class="form-select") }}
                             {% for error in form.priority.errors %}

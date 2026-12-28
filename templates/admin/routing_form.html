@@ -45,6 +45,11 @@
                     {{ form.assignee_id(class='form-select') }}
                 </div>
             </div>
+            <div class="mb-3">
+                {{ form.strategy.label(class='form-label') }}
+                {{ form.strategy(class='form-select') }}
+                {% for error in form.strategy.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
+            </div>
             <div class="form-check mb-3">
                 {{ form.enabled(class='form-check-input') }}
                 {{ form.enabled.label(class='form-check-label') }}

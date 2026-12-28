@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-md-9">
+        <h2 class="mb-3">API Tokens</h2>
+        <p class="text-muted">Use a bearer token with <code>/api/v1</code> endpoints. Treat tokens like passwords.</p>
+        {% if new_token %}
+        <div class="alert alert-warning">
+            <strong>New token (shown once):</strong>
+            <div><code id="new-api-token">{{ new_token }}</code></div>
+        </div>
+        {% endif %}
+        <form method="POST" class="card card-body mb-4">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="d-flex gap-2">
+                <input type="text" name="name" class="form-control" placeholder="Token name (for example Monitoring)" maxlength="100">
+                <button type="submit" class="btn btn-primary">Create token</button>
+            </div>
+        </form>
+        <div class="table-responsive">
+            <table class="table table-dark table-hover">
+                <thead><tr><th>Name</th><th>Prefix</th><th>Created</th><th>Last used</th><th>Status</th><th></th></tr></thead>
+                <tbody>
+                {% for token in tokens %}
+                <tr>
+                    <td>{{ token.name }}</td>
+                    <td><code>{{ token.prefix }}…</code></td>
+                    <td>{{ token.created_at | local_fmt }}</td>
+                    <td>{{ token.last_used_at | local_fmt if token.last_used_at else 'Never' }}</td>
+                    <td>{{ 'Revoked' if token.revoked_at else 'Active' }}</td>
+                    <td>
+                        {% if not token.revoked_at %}
+                        <form method="POST" action="{{ url_for('auth.revoke_api_token', token_id=token.id) }}" class="d-inline">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <button type="submit" class="btn btn-sm btn-outline-danger">Revoke</button>
+                        </form>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% else %}
+                <tr><td colspan="6" class="text-muted">No tokens yet.</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <a href="{{ url_for('cases.dashboard') }}" class="btn btn-secondary">Back</a>
+    </div>
+</div>
+{% endblock %}

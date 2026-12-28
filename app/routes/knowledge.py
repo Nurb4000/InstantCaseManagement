@@ -56,6 +56,10 @@ def list_articles():
     except (TypeError, ValueError):
         page = 1
     per_page = _per_page()
+    try:
+        case_page_num = max(1, int(request.args.get('case_page', 1)))
+    except (TypeError, ValueError):
+        case_page_num = 1
 
     if q:
         # Search broadly enough to paginate, then apply the category filter to
@@ -75,10 +79,12 @@ def list_articles():
         ordered_articles = [found[i] for i in article_ids if i in found]
         articles = ordered_articles[(page - 1) * per_page:page * per_page]
         total_articles = len(ordered_articles)
-        case_results = [] if category else [
+        all_case_results = [] if category else [
             r for r in results if r['kind'] == 'case']
-        total_cases = len(case_results)
-        case_results = case_results[:50]
+        total_cases = len(all_case_results)
+        start = (case_page_num - 1) * per_page
+        case_results = all_case_results[start:start + per_page]
+        case_pages = max(1, (total_cases + per_page - 1) // per_page)
         pagination = None
     else:
         query = KnowledgeArticle.query.filter_by(is_published=True)
@@ -90,6 +96,7 @@ def list_articles():
         total_articles = page_obj.total
         case_results = []
         total_cases = 0
+        case_pages = 1
         pagination = page_obj
 
     categories = [
@@ -105,6 +112,7 @@ def list_articles():
         categories=categories, q=q, category=category, page=page,
         per_page=per_page, pagination=pagination,
         total_articles=total_articles, total_cases=total_cases,
+        case_page=case_page_num, case_pages=case_pages,
     )
 
 

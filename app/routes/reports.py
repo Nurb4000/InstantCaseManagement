@@ -15,11 +15,13 @@ from app.models import (Case, Comment, SLAEvent, CaseType, Group,
 from app.routes.cases import _date_filter, _live
 from app.access import scope_cases_for_staff, user_group_ids
 from app.sla import get_sla_remaining_hours
+from app import reporting
 
 reports_bp = Blueprint('reports', __name__, url_prefix='/reports')
 
 FILTER_KEYS = ('date_from', 'date_to', 'granularity', 'group_id', 'assignee_id',
-               'case_type', 'priority', 'status', 'sla_status', 'include_deleted')
+               'case_type', 'priority', 'status', 'sla_status', 'include_deleted',
+               'as_of')
 
 
 def _sla_target_hours(case):
@@ -36,7 +38,23 @@ def _breached_case_ids(case_ids=None):
     query = db.session.query(SLAEvent.case_id).filter_by(event_type='sla_red')
     if case_ids is not None:
         query = query.filter(SLAEvent.case_id.in_(case_ids))
-    return {row[0] for row in query.all()}
+    ids = {row[0] for row in query.all()}
+    # M3: also classify breaches from live timer math so a missed scheduler
+    # event cannot hide an open case that has passed its target.
+    from app.sla import _sla_elapsed_hours
+    case_query = Case.query
+    if case_ids is not None:
+        if not case_ids:
+            return ids
+        case_query = case_query.filter(Case.id.in_(case_ids))
+    now = datetime.utcnow()
+    for case in case_query.all():
+        if case.status == 'resolved' or case.sla_started_at is None:
+            continue
+        target = _sla_target_hours(case)
+        if target > 0 and _sla_elapsed_hours(case, now) >= target:
+            ids.add(case.id)
+    return ids
 
 
 def _bucket_label(dt, granularity):
@@ -276,7 +294,8 @@ def _filtered_query(args):
             # Evaluated after loading so the effective target (snapshot or
             # live CaseType) and the live clock are both honoured.
             pass
-    return _date_filter(query, args.get('date_from', ''), args.get('date_to', ''))
+    query = _date_filter(query, args.get('date_from', ''), args.get('date_to', ''))
+    return reporting.apply_as_of(query, args.get('as_of', ''))
 
 
 def _filtered_cases(args):
@@ -364,6 +383,18 @@ def dashboard():
     for row in volume:
         row['pct'] = int(row['count'] / max_count * 100)
 
+    # Trend series and optional period comparison for the selected filters.
+    trends = reporting.trend_series(cases, granularity)
+    compare = request.args.get('compare') == '1'
+    previous_data, metric_deltas = None, None
+    previous_args = None
+    if compare:
+        previous_args = reporting.previous_period_args(args)
+        if previous_args:
+            previous_data = _report_data(
+                _filtered_cases(previous_args), granularity)
+            metric_deltas = reporting.metric_deltas(data, previous_data)
+
     groups, agents, types = _filter_options()
     return render_template(
         'reports/dashboard.html',
@@ -376,6 +407,11 @@ def dashboard():
         groups=groups, agents=agents, types=types,
         priorities=Case.PRIORITY_LEVELS,
         export_args={k: v for k, v in args.items() if v},
+        trends=trends, compare=compare, previous_data=previous_data,
+        metric_deltas=metric_deltas, previous_args=previous_args,
+        as_of=args.get('as_of', ''),
+        definitions=reporting.METRIC_DEFINITIONS,
+        data_timestamp=datetime.utcnow(),
     )
 
 

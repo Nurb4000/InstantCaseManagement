@@ -27,7 +27,8 @@ def test_scheduler_is_exposed_and_leaves_signals_alone(monkeypatch, tmp_path):
         assert signal.getsignal(signal.SIGTERM) == prev_term
         assert signal.getsignal(signal.SIGINT) == prev_int
         assert {job.id for job in scheduler.get_jobs()} == {
-            'ola_sla_updater', 'case_retention_purge', 'audit_retention_purge'}
+            'ola_sla_updater', 'case_retention_purge', 'audit_retention_purge',
+            'scheduled_reports'}
         scheduler.shutdown(wait=False)
         assert not scheduler.running
     finally:

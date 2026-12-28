@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<h2 class="mb-3">Scheduled CSV Reports</h2>
+<p class="text-muted">Email a CSV report on a schedule. Optional filters: use query string form, for example <code>status=open&amp;priority=P1</code>.</p>
+<div class="card card-body mb-4">
+    <form method="POST" class="row g-2">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="col-md-3"><input name="name" class="form-control" placeholder="Report name" required></div>
+        <div class="col-md-3"><input name="recipient" type="email" class="form-control" placeholder="Recipient email" required></div>
+        <div class="col-md-2"><select name="frequency" class="form-select"><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></div>
+        <div class="col-md-2"><input name="filters" class="form-control" placeholder="status=open"></div>
+        <div class="col-md-2"><button class="btn btn-primary w-100">Schedule</button></div>
+    </form>
+</div>
+<table class="table table-dark table-hover">
+    <thead><tr><th>Name</th><th>Recipient</th><th>Frequency</th><th>Last sent</th><th></th></tr></thead>
+    <tbody>
+    {% for report in reports %}
+    <tr>
+        <td>{{ report.name }}</td><td>{{ report.recipient }}</td><td>{{ report.frequency }}</td>
+        <td>{{ report.last_sent_at | local_fmt if report.last_sent_at else 'Never' }}</td>
+        <td class="d-flex gap-1">
+            <form method="POST" action="{{ url_for('admin.run_scheduled_report_now', report_id=report.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-primary">Run now</button></form>
+            <form method="POST" action="{{ url_for('admin.delete_scheduled_report', report_id=report.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-danger">Delete</button></form>
+        </td>
+    </tr>
+    {% else %}<tr><td colspan="5" class="text-muted">No scheduled reports yet.</td></tr>{% endfor %}
+    </tbody>
+</table>
+<a href="{{ url_for('cases.dashboard') }}" class="btn btn-secondary">Back</a>
+{% endblock %}

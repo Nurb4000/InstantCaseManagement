@@ -45,16 +45,58 @@
                     <option value="">All SLA states</option>
                     {% for s in ['breached', 'at risk', 'on track', 'met', 'no target'] %}<option value="{{ s }}" {{ 'selected' if args.sla_status == s }}>{{ s }}</option>{% endfor %}
                 </select>
+                <input type="date" name="as_of" class="form-control form-control-sm" style="width: auto;" value="{{ as_of }}" title="Data as of date" aria-label="Data as of date">
                 <div class="form-check form-check-inline">
                     <input class="form-check-input" type="checkbox" name="include_deleted" value="1" id="include_deleted" {{ 'checked' if args.include_deleted == '1' }}>
                     <label class="form-check-label small" for="include_deleted">Include deleted</label>
+                </div>
+                <div class="form-check form-check-inline">
+                    <input class="form-check-input" type="checkbox" name="compare" value="1" id="compare" {{ 'checked' if compare }}>
+                    <label class="form-check-label small" for="compare">Compare previous period</label>
                 </div>
                 <button type="submit" class="btn btn-sm btn-outline-primary"><i class="fas fa-search"></i> Filter</button>
                 <a href="{{ url_for('reports.export', **export_args) }}" class="btn btn-sm btn-outline-secondary"><i class="fas fa-download"></i> Export CSV</a>
                 {% if export_args %}<a href="{{ url_for('reports.dashboard') }}" class="btn btn-sm btn-outline-secondary">Clear</a>{% endif %}
             </form>
         </div>
-        <p class="text-muted small">Every breakdown row links to the matching cases. The CSV export includes the active filters and one row per case so numbers can be reconciled later.</p>
+        <p class="text-muted small">Every breakdown row links to the matching cases. The CSV export includes the active filters and one row per case so numbers can be reconciled later. Data as of {{ data_timestamp | local_fmt }}{% if as_of %} (created on or before {{ as_of }}){% endif %}.</p>
+
+        {% if metric_deltas %}
+        <div class="card mb-4">
+            <div class="card-body">
+                <h5 class="card-title">Compared with previous period{% if previous_args %} ({{ previous_args.date_from }} to {{ previous_args.date_to }}){% endif %}</h5>
+                <div class="table-responsive">
+                <table class="table table-dark table-sm mb-0">
+                    <thead><tr><th>Metric</th><th>Current</th><th>Previous</th><th>Change</th></tr></thead>
+                    <tbody>
+                    {% for row in metric_deltas %}
+                    <tr>
+                        <td>{{ row.label }}</td>
+                        <td>{% if row.current is none %}N/A{% elif row.unit == '%' %}{{ '%.1f'|format(row.current) }}%{% else %}{{ row.current | format_hours if row.unit == 'h' else row.current }}{% endif %}</td>
+                        <td>{% if row.previous is none %}N/A{% elif row.unit == '%' %}{{ '%.1f'|format(row.previous) }}%{% else %}{{ row.previous | format_hours if row.unit == 'h' else row.previous }}{% endif %}</td>
+                        <td>{% if row.delta is none %}N/A{% elif row.unit == '%' %}{{ '%+.1f'|format(row.delta) }}%{% elif row.unit == 'h' %}{{ '%+.1f'|format(row.delta) }}h{% else %}{{ '%+d'|format(row.delta) }}{% endif %}</td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+                </div>
+            </div>
+        </div>
+        {% endif %}
+
+        <div class="card mb-4">
+            <div class="card-body">
+                <h5 class="card-title">Trends</h5>
+                <div class="table-responsive">
+                <table class="table table-dark table-sm mb-0">
+                    <thead><tr><th>Period</th><th>Created</th><th>Resolved</th></tr></thead>
+                    <tbody>
+                    {% for row in trends %}<tr><td>{{ row.label }}</td><td>{{ row.created }}</td><td>{{ row.resolved }}</td></tr>{% else %}<tr><td colspan="3" class="text-muted">No cases in this period.</td></tr>{% endfor %}
+                    </tbody>
+                </table>
+                </div>
+            </div>
+        </div>
 
         <div class="row mb-4">
             <div class="col-md-4 mb-3">
@@ -273,6 +315,17 @@
                 {% else %}
                 <p class="text-muted text-center py-3">No resolved cases</p>
                 {% endif %}
+            </div>
+        </div>
+
+        <div class="card mt-4">
+            <div class="card-body">
+                <h5 class="card-title">Metric definitions</h5>
+                <dl class="row mb-0 small">
+                    {% for name, text in definitions %}
+                    <dt class="col-md-3">{{ name }}</dt><dd class="col-md-9">{{ text }}</dd>
+                    {% endfor %}
+                </dl>
             </div>
         </div>
     </div>

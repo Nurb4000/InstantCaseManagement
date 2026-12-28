@@ -295,6 +295,7 @@ def create_app(testing=False):
     from app.routes.reports import reports_bp
     from app.routes.knowledge import knowledge_bp
     from app.routes.health import health_bp
+    from app.routes.api import api_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(cases_bp)
@@ -303,6 +304,8 @@ def create_app(testing=False):
     app.register_blueprint(reports_bp)
     app.register_blueprint(knowledge_bp)
     app.register_blueprint(health_bp)
+    app.register_blueprint(api_bp)
+    csrf.exempt(api_bp)
 
     # F3: force users whose admin-reset password hasn't been changed yet to set a
     # new one before they can use the app. Registered at app scope so it applies
@@ -378,9 +381,22 @@ def create_app(testing=False):
         if dt is None:
             return ''
         from datetime import timezone
+        from flask_login import current_user
         # Naive datetimes are stored as UTC; aware ones are used as-is.
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
+        tz_name = None
+        try:
+            if current_user.is_authenticated:
+                tz_name = getattr(current_user, 'timezone', None)
+        except Exception:
+            tz_name = None
+        if tz_name:
+            try:
+                from zoneinfo import ZoneInfo
+                return dt.astimezone(ZoneInfo(tz_name)).strftime(fmt)
+            except Exception:
+                pass
         return dt.astimezone().strftime(fmt)
 
     from app.routes.reports import _format_hours
@@ -495,6 +511,15 @@ def create_app(testing=False):
             id='audit_retention_purge',
             replace_existing=True,
             misfire_grace_time=3600,
+        )
+        from app.scheduler import run_scheduled_reports
+        scheduler.add_job(
+            func=run_scheduled_reports,
+            trigger='interval',
+            hours=1,
+            args=[app],
+            id='scheduled_reports',
+            replace_existing=True,
         )
         app.scheduler = scheduler  # exposed for introspection/test teardown
         scheduler.start()

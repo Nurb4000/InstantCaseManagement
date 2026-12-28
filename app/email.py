@@ -49,7 +49,8 @@ def _log_result(to, subject, stored_body, case_id, status, error=None,
     db.session.commit()
 
 
-def send_email_result(to, subject, body, case_id=None, log_body=True):
+def send_email_result(to, subject, body, case_id=None, log_body=True,
+                      attachments=None):
     """Deliver an email and return ``(delivered, status)``.
 
     M18: delivery state is explicit — ``sent``, ``logged`` (no SMTP configured),
@@ -76,11 +77,36 @@ def send_email_result(to, subject, body, case_id=None, log_body=True):
         logger.info('SMTP is not configured; email to %s was logged only', to)
         return True, 'logged'
 
-    msg = MIMEText(body)
+    if attachments:
+        from email import encoders
+        from email.mime.base import MIMEBase
+        from email.mime.multipart import MIMEMultipart
+        msg = MIMEMultipart()
+        msg.attach(MIMEText(body))
+        for filename, content, mimetype in attachments:
+            maintype, subtype = (mimetype or 'application/octet-stream').split('/', 1)
+            part = MIMEBase(maintype, subtype)
+            part.set_payload(content)
+            encoders.encode_base64(part)
+            part.add_header('Content-Disposition', 'attachment',
+                            filename=filename)
+            msg.attach(part)
+    else:
+        msg = MIMEText(body)
     msg['Subject'] = subject
     msg['From'] = config['from_email']
     msg['To'] = to
     msg['Message-ID'] = message_id
+    if case_id:
+        try:
+            from app.models import Case
+            from app.reply_tokens import reply_address
+            case = Case.query.get(case_id)
+            if case is not None:
+                msg['Reply-To'] = reply_address(case, config['from_email'])
+                db.session.commit()
+        except Exception:
+            logger.exception('Could not add Reply-To for case %s', case_id)
 
     timeout = _env_int('SMTP_TIMEOUT_S', 10)
     retries = _env_int('SMTP_MAX_RETRIES', 1, 0, 5)

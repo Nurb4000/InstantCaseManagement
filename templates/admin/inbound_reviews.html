@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block content %}
+<h2 class="mb-3">Inbound Mail Review</h2>
+<p class="text-muted">Messages that did not match a case stay here. Link one to an existing case or dismiss it.</p>
+<div class="mb-3">
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('admin.inbound_reviews', status='pending') }}">Pending</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('admin.inbound_reviews', status='linked') }}">Linked</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('admin.inbound_reviews', status='dismissed') }}">Dismissed</a>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('admin.inbound_reviews', status='all') }}">All</a>
+</div>
+{% for review in reviews %}
+<div class="card card-body mb-3">
+    <div class="d-flex justify-content-between">
+        <strong>{{ review.subject }}</strong>
+        <span class="badge bg-secondary">{{ review.status }}</span>
+    </div>
+    <div class="text-muted mb-2">{{ review.sender or 'Unknown sender' }} · {{ review.created_at | local_fmt }}</div>
+    <pre class="bg-dark p-3 rounded" style="white-space:pre-wrap;">{{ review.body }}</pre>
+    {% if review.status == 'pending' %}
+    <div class="d-flex flex-wrap gap-2">
+        <form method="POST" action="{{ url_for('admin.link_inbound_review', review_id=review.id) }}" class="d-flex gap-2">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="number" name="case_id" class="form-control form-control-sm" placeholder="Case ID" required>
+            <button class="btn btn-sm btn-primary">Link to case</button>
+        </form>
+        <form method="POST" action="{{ url_for('admin.dismiss_inbound_review', review_id=review.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="btn btn-sm btn-outline-danger">Dismiss</button>
+        </form>
+    </div>
+    {% elif review.case_id %}
+    <a href="{{ url_for('cases.view_case', case_id=review.case_id) }}">View case #{{ review.case_id }}</a>
+    {% endif %}
+</div>
+{% else %}<p class="text-muted">No messages in this list.</p>{% endfor %}
+<a href="{{ url_for('cases.dashboard') }}" class="btn btn-secondary">Back</a>
+{% endblock %}

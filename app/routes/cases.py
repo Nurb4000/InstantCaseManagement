@@ -1,5 +1,6 @@
 import base64
 import os
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
@@ -8,7 +9,7 @@ from flask import Blueprint, render_template, request, redirect, url_for, flash,
 from flask_login import login_required, current_user
 from werkzeug.utils import secure_filename
 
-from sqlalchemy import or_, case as sql_case
+from sqlalchemy import func, or_, case as sql_case
 from sqlalchemy.orm import joinedload
 
 from app import db
@@ -18,7 +19,8 @@ from app.models import (Case, Comment, Attachment, User, Group, CaseState,
                         CaseType, CaseCategory, OLAEvent, SLAEvent,
                         EmailLog, Notification, AuditLog, CaseStateHistory,
                         OrgSetting, KnowledgeArticle, EmailTemplate,
-                        InventoryItem)
+                        InventoryItem, Tag, SavedView, CaseWatcher, CaseClock,
+                        InboundReview)
 from app.forms import CaseForm, CommentForm, AssignForm, EditCaseForm
 from app.ola import start_ola, stop_ola, restart_ola, update_ola, get_ola_elapsed, get_ola_remaining_hours
 from app.sla import start_sla, stop_sla, pause_sla, resume_sla, recalculate_sla, update_sla, get_sla_color, get_sla_pct, get_sla_remaining_hours
@@ -31,6 +33,8 @@ from app.routing import apply_routing
 from app.state_transitions import apply_state_change
 from app.access import (user_group_ids, can_view_case, can_manage_case,
                         scope_cases_for_staff)
+from app.webhooks import dispatch_event
+from app.reply_tokens import ensure_reply_token
 
 cases_bp = Blueprint('cases', __name__)
 
@@ -89,6 +93,10 @@ def _search_filter(query, q, field='all'):
             StateAlias.id == Case.state_id, StateAlias.name.ilike(like))),
         'ola': Case.ola_status.ilike(like),
         'sla': Case.sla_status.ilike(like),
+        'comments': db.exists().where(db.and_(
+            Comment.case_id == Case.id, Comment.content.ilike(like))),
+        'attachments': db.exists().where(db.and_(
+            Attachment.case_id == Case.id, Attachment.filename.ilike(like))),
     }
     if field in field_map:
         return query.filter(field_map[field])
@@ -497,6 +505,7 @@ def all_cases():
     priority = request.args.get('priority', '').strip().upper()
     status_filter = request.args.get('status', '').strip().lower()
     assignee_raw = request.args.get('assignee_id', '').strip()
+    tag_filter = request.args.get('tag', '').strip()
 
     query = Case.query if include_deleted else _live(Case.query)
     query = scope_cases_for_staff(query, current_user)
@@ -514,6 +523,8 @@ def all_cases():
         query = query.filter(Case.priority == priority)
     if status_filter:
         query = query.filter(Case.status == status_filter)
+    if tag_filter:
+        query = query.filter(Case.tags.any(func.lower(Tag.name) == tag_filter.lower()))
     query = _date_filter(_search_filter(query, q, field), date_from, date_to)
 
     # M6: report drill-down for an SLA bucket (breached/at risk/on track/met).
@@ -552,16 +563,24 @@ def all_cases():
     for key, value in (('sla_bucket', sla_bucket), ('group_id', group_id),
                        ('assignee_id', assignee_raw), ('case_type', case_type),
                        ('priority', priority), ('status', status_filter),
+                       ('tag', tag_filter),
                        ('include_deleted', '1' if include_deleted else '')):
         if value:
             list_params[key] = value
+    saved_views = (SavedView.query.filter(or_(
+        SavedView.user_id == current_user.id, SavedView.is_shared.is_(True)))
+        .order_by(SavedView.name).all())
+    all_tags = Tag.query.order_by(Tag.name).all()
     return render_template('admin/cases.html', cases=cases,
                             case_page=case_page, list_params=list_params,
                             show_resolved=show_resolved,
                             q=q, field=field, date_from=date_from, date_to=date_to,
                             states=states, staff=staff, groups=groups,
                             priorities=Case.PRIORITY_LEVELS,
-                            priority_labels=Case.PRIORITY_LABELS)
+                            priority_labels=Case.PRIORITY_LABELS,
+                            saved_views=saved_views, all_tags=all_tags,
+                            current_query=request.query_string.decode('utf-8'),
+                            tag_filter=tag_filter)
 
 
 def _notification_params():
@@ -833,7 +852,9 @@ def submit_case():
             priority=form.priority.data if form.priority.data in Case.PRIORITY_LEVELS else Case.PRIORITY_DEFAULT,
             duplicate_of_id=duplicates[0].id if duplicates else None,
             inventory_item_id=form.inventory_item_id.data or None,
+            service_tier=(form.service_tier.data or '').strip() or None,
         )
+        ensure_reply_token(case)
         db.session.add(case)
         db.session.flush()
         if duplicates:
@@ -850,6 +871,9 @@ def submit_case():
         flash('Case submitted successfully')
         if not group_notify_ok:
             flash('Case submitted, but the group notification email could not be sent (SMTP error).', 'error')
+        dispatch_event('case.created', {
+            'case_id': case.id, 'title': case.title,
+            'priority': case.priority, 'user_id': case.user_id}, case.id)
         return redirect(url_for('cases.dashboard'))
     return render_template('submit_case.html', form=form)
 
@@ -889,6 +913,7 @@ def edit_case(case_id):
         case.submitted_for = form.submitted_for.data
         case.submitted_for_email = (form.submitted_for_email.data or '').strip() or None
         case.inventory_item_id = form.inventory_item_id.data or None
+        case.service_tier = (form.service_tier.data or '').strip() or None
         # F4: update priority only when a valid level is chosen; otherwise leave
         # the existing value untouched.
         if form.priority.data in Case.PRIORITY_LEVELS:
@@ -981,7 +1006,12 @@ def view_case(case_id):
                             sla_pct=sla_pct,
                             sla_remaining=sla_remaining,
                             email_templates=EmailTemplate.query.order_by(
-                                EmailTemplate.name).all())
+                                EmailTemplate.name).all(),
+                            all_tags=Tag.query.order_by(Tag.name).all(),
+                            is_watching=any(w.user_id == current_user.id
+                                            for w in case.watchers),
+                            quick_updates_sent=[c for c in case.comments
+                                                if c.is_system])
 
 
 @cases_bp.route('/case/<int:case_id>/comment', methods=['POST'])
@@ -1007,6 +1037,29 @@ def add_comment(case_id):
         log_audit('case_comment', target_type='Case', target_id=case.id,
                   details=f'comment_id={comment.id} internal={is_internal} '
                           f'by={current_user.username}')
+        # Watchers and staff @mentions get in-app notifications.
+        notified_ids = {current_user.id}
+        if case.assigned_to_id:
+            notified_ids.add(case.assigned_to_id)
+        for watcher in case.watchers:
+            if watcher.user_id in notified_ids or watcher.user is None:
+                continue
+            create_notification(case, watcher.user, 'comment',
+                                f'New comment on case #{case.id}',
+                                f'{current_user.username} added a comment.')
+            notified_ids.add(watcher.user_id)
+        for username in set(re.findall(r'@([A-Za-z0-9_.-]+)', form.content.data or '')):
+            mentioned = User.query.filter(func.lower(User.username) == username.lower(),
+                                          User.is_staff == True,
+                                          User.is_active.is_(True)).first()
+            if mentioned and mentioned.id not in notified_ids:
+                create_notification(case, mentioned, 'comment',
+                                    f'You were mentioned on case #{case.id}',
+                                    f'{current_user.username} mentioned you.')
+                notified_ids.add(mentioned.id)
+        dispatch_event('case.commented', {
+            'case_id': case.id, 'comment_id': comment.id,
+            'author_id': current_user.id, 'is_internal': is_internal}, case.id)
         # Internal notes never generate customer email. Staff recipients still
         # get an in-app notification; public comments keep the existing email
         # path plus a matching in-app record.
@@ -1103,22 +1156,12 @@ def resolve_case(case_id):
     if not reason:
         flash('A resolution reason is required')
         return redirect(url_for('cases.view_case', case_id=case_id))
-    last_comment = Comment.query.filter_by(case_id=case_id).order_by(Comment.created_date.desc()).first()
-    comment = Comment(
-        content=f'Case resolved: {reason}',
-        user_id=current_user.id,
-        case_id=case_id,
-        is_system=True,
-    )
-    db.session.add(comment)
-    case.resolved_date = datetime.utcnow()
-    case.status = 'resolved'
-    db.session.commit()
-    stop_ola(case)
-    stop_sla(case)
-    log_audit('case_resolve', target_type='Case', target_id=case.id,
-              details=f'by={current_user.username} reason="{reason}"')
-    resolution_notify_ok = notify_resolution(case, reason, last_comment=last_comment)
+    from app.case_lifecycle import resolve_case as resolve_case_record
+    applied, resolution_notify_ok = resolve_case_record(
+        case, current_user, reason)
+    if not applied:
+        flash('Case is already resolved')
+        return redirect(url_for('cases.view_case', case_id=case_id))
     flash('Case resolved successfully')
     if not resolution_notify_ok:
         flash('Case resolved, but the resolution email could not be sent (SMTP error).', 'error')
@@ -1160,6 +1203,8 @@ def _perform_reopen(case, reason, actor):
     create_notification(case, case.user, 'reopened', title, body)
     if case.assigned_to_id:
         create_notification(case, case.assigned_to, 'reopened', title, body)
+    dispatch_event('case.reopened', {
+        'case_id': case.id, 'reopened_by_id': actor.id, 'reason': reason}, case.id)
 
 
 @cases_bp.route('/case/<int:case_id>/reopen', methods=['POST'])
@@ -1236,6 +1281,9 @@ def transfer_case(case_id):
     log_audit('case_transfer', target_type='Case', target_id=case.id,
               details=f'group="{target_group.name}" by={current_user.username}')
     transfer_notify_ok = notify_group_assignment(case, event_type='transferred')
+    dispatch_event('case.transferred', {
+        'case_id': case.id, 'group_id': case.assignment_group_id,
+        'by_id': current_user.id}, case.id)
     create_notification(
         case, case.user, 'transferred',
         f'Case #{case.id} transferred',
@@ -1517,6 +1565,9 @@ def _apply_state_sla_effect(case, old_state_id):
     on exit. Resolved cases stop their clock entirely. The actual state name is
     recorded in the SLA event so the timeline explains why the clock moved.
     """
+    dispatch_event('case.state_changed', {
+        'case_id': case.id, 'from_state_id': old_state_id,
+        'to_state_id': case.state_id, 'status': case.status}, case.id)
     if case.status == 'resolved':
         stop_sla(case)
         return
@@ -1642,18 +1693,16 @@ def bulk_action():
             if case.status == 'resolved' or case.assigned_to_id != current_user.id:
                 counts['condition_failed'] += 1
                 continue
-            last_comment = Comment.query.filter_by(case_id=case.id).order_by(Comment.created_date.desc()).first()
-            db.session.add(Comment(content=f'Case resolved: {reason}', user_id=current_user.id,
-                                   case_id=case.id, is_system=True))
-            case.resolved_date = datetime.utcnow()
-            case.status = 'resolved'
-            db.session.commit()
-            stop_ola(case)
-            stop_sla(case)
-            if not notify_resolution(case, reason, last_comment=last_comment):
+            from app.case_lifecycle import resolve_case as resolve_case_record
+            applied, delivered = resolve_case_record(
+                case, current_user, reason,
+                audit_action='case_bulk_resolve',
+                audit_details=f'reason by={current_user.username}')
+            if not applied:
+                counts['condition_failed'] += 1
+                continue
+            if not delivered:
                 notify_failures += 1
-            log_audit('case_bulk_resolve', target_type='Case', target_id=case.id,
-                      details=f'reason by={current_user.username}')
             counts['applied'] += 1
 
     elif action == 'delete':
@@ -2183,3 +2232,213 @@ def _resolve_inventory_item(name):
         return None
     return InventoryItem.query.filter(
         InventoryItem.name.ilike(value)).first()
+
+
+@cases_bp.route('/cases/saved-views', methods=['POST'])
+@login_required
+def create_saved_view():
+    if not current_user.is_staff:
+        flash('Access denied')
+        return redirect(url_for('cases.dashboard'))
+    name = (request.form.get('name') or '').strip()[:100]
+    if not name:
+        flash('Enter a name for the saved view')
+        return redirect(url_for('cases.all_cases'))
+    view = SavedView(
+        user_id=current_user.id, name=name,
+        query_string=(request.form.get('query_string') or '')[:2000],
+        is_shared=bool(request.form.get('is_shared')))
+    db.session.add(view)
+    db.session.commit()
+    log_audit('saved_view_create', target_type='SavedView', target_id=view.id,
+              details=f'name="{name}"')
+    flash('View saved')
+    return redirect(url_for('cases.all_cases', **request.args.to_dict(flat=True)))
+
+
+@cases_bp.route('/cases/saved-views/<int:view_id>/delete', methods=['POST'])
+@login_required
+def delete_saved_view(view_id):
+    view = SavedView.query.get_or_404(view_id)
+    if view.user_id != current_user.id and not current_user.is_admin:
+        flash('Access denied')
+        return redirect(url_for('cases.all_cases'))
+    db.session.delete(view)
+    db.session.commit()
+    flash('View deleted')
+    return redirect(url_for('cases.all_cases'))
+
+
+@cases_bp.route('/case/<int:case_id>/tags', methods=['POST'])
+@login_required
+def update_case_tags(case_id):
+    if not current_user.is_staff:
+        flash('Access denied')
+        return redirect(url_for('cases.dashboard'))
+    case = _load_case(case_id)
+    if not can_manage_case(current_user, case):
+        flash('You cannot edit tags on this case')
+        return redirect(url_for('cases.view_case', case_id=case_id))
+    tags = []
+    seen = set()
+    for raw in (request.form.get('tags') or '').split(','):
+        name = raw.strip()[:80]
+        if not name or name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        tag = Tag.query.filter(func.lower(Tag.name) == name.lower()).first()
+        if tag is None:
+            tag = Tag(name=name)
+            db.session.add(tag)
+            db.session.flush()
+        tags.append(tag)
+        if len(tags) >= 20:
+            break
+    case.tags = tags
+    db.session.commit()
+    log_audit('case_tags', target_type='Case', target_id=case.id,
+              details=f'tags="{request.form.get("tags", "")[:300]}"')
+    flash('Tags updated')
+    return redirect(url_for('cases.view_case', case_id=case_id))
+
+
+@cases_bp.route('/case/<int:case_id>/watch', methods=['POST'])
+@login_required
+def toggle_watch(case_id):
+    if not current_user.is_staff:
+        flash('Access denied')
+        return redirect(url_for('cases.dashboard'))
+    case = _load_case(case_id)
+    if not can_view_case(current_user, case):
+        flash('Access denied')
+        return redirect(url_for('cases.dashboard'))
+    watcher = CaseWatcher.query.filter_by(case_id=case.id,
+                                          user_id=current_user.id).first()
+    if watcher is None:
+        db.session.add(CaseWatcher(case_id=case.id, user_id=current_user.id))
+        flash('You are now watching this case')
+    else:
+        db.session.delete(watcher)
+        flash('You stopped watching this case')
+    db.session.commit()
+    return redirect(url_for('cases.view_case', case_id=case_id))
+
+
+@cases_bp.route('/case/<int:case_id>/clocks', methods=['POST'])
+@login_required
+def add_case_clock(case_id):
+    if not current_user.is_staff:
+        flash('Access denied')
+        return redirect(url_for('cases.dashboard'))
+    case = _load_case(case_id)
+    if not can_manage_case(current_user, case):
+        flash('Access denied')
+        return redirect(url_for('cases.view_case', case_id=case_id))
+    name = (request.form.get('name') or '').strip()[:100]
+    if not name:
+        flash('Enter a clock name')
+        return redirect(url_for('cases.view_case', case_id=case_id))
+    target = None
+    raw_target = (request.form.get('target_hours') or '').strip()
+    if raw_target:
+        try:
+            target = max(0.1, float(raw_target))
+        except ValueError:
+            flash('Target hours must be a number')
+            return redirect(url_for('cases.view_case', case_id=case_id))
+    clock = CaseClock(case_id=case.id, name=name, target_hours=target,
+                      created_by_id=current_user.id)
+    db.session.add(clock)
+    db.session.commit()
+    log_audit('case_clock_add', target_type='CaseClock', target_id=clock.id,
+              details=f'case_id={case.id} name="{name}"')
+    flash('Clock added')
+    return redirect(url_for('cases.view_case', case_id=case_id))
+
+
+@cases_bp.route('/case/<int:case_id>/clocks/<int:clock_id>/<action>',
+                methods=['POST'])
+@login_required
+def update_case_clock(case_id, clock_id, action):
+    if not current_user.is_staff:
+        flash('Access denied')
+        return redirect(url_for('cases.dashboard'))
+    case = _load_case(case_id)
+    if not can_manage_case(current_user, case):
+        flash('Access denied')
+        return redirect(url_for('cases.view_case', case_id=case_id))
+    clock = CaseClock.query.filter_by(id=clock_id, case_id=case.id).first_or_404()
+    now = datetime.utcnow()
+    if clock.stopped_at:
+        flash('This clock is stopped')
+    elif action == 'pause' and clock.paused_at is None:
+        clock.paused_at = now
+        flash('Clock paused')
+    elif action == 'resume' and clock.paused_at is not None:
+        from app.business_hours import org_business_hours_elapsed
+        clock.paused_seconds = (clock.paused_seconds or 0) + int(
+            org_business_hours_elapsed(clock.paused_at, now) * 3600)
+        clock.paused_at = None
+        flash('Clock resumed')
+    elif action == 'stop':
+        if clock.paused_at is not None:
+            from app.business_hours import org_business_hours_elapsed
+            clock.paused_seconds = (clock.paused_seconds or 0) + int(
+                org_business_hours_elapsed(clock.paused_at, now) * 3600)
+            clock.paused_at = None
+        clock.stopped_at = now
+        flash('Clock stopped')
+    else:
+        flash('Invalid clock action')
+    db.session.commit()
+    return redirect(url_for('cases.view_case', case_id=case_id))
+
+
+@cases_bp.route('/case/<int:case_id>/quick-update', methods=['POST'])
+@login_required
+def quick_customer_update(case_id):
+    """Send a one-click status update to the customer and log it."""
+    if not current_user.is_staff:
+        flash('Access denied')
+        return redirect(url_for('cases.dashboard'))
+    case = _load_case(case_id)
+    if not can_manage_case(current_user, case):
+        flash('Access denied')
+        return redirect(url_for('cases.view_case', case_id=case_id))
+    if case.status == 'resolved':
+        flash('Resolved cases cannot get a status update')
+        return redirect(url_for('cases.view_case', case_id=case_id))
+    kind = (request.form.get('quick_update') or '').strip()
+    templates = {
+        'need_info': ('We need more information',
+                      'Hello, we need more information to continue with your case. '
+                      'Please reply to this email with the details we asked for.'),
+        'still_working': ('We are still working on your case',
+                          'Hello, we are still working on your case. '
+                          'We will contact you again when there is an update.'),
+    }
+    if kind not in templates:
+        flash('Choose a quick update type')
+        return redirect(url_for('cases.view_case', case_id=case_id))
+    subject, body = templates[kind]
+    recipient = case.submitted_for_email or (case.user.email if case.user else None)
+    if not recipient:
+        flash('This case has no customer email address')
+        return redirect(url_for('cases.view_case', case_id=case_id))
+    from app.email import send_email_result
+    comment = Comment(content=body, case_id=case.id, user_id=current_user.id,
+                      is_internal=False, is_system=True)
+    db.session.add(comment)
+    db.session.commit()
+    delivered, status = send_email_result(recipient, subject, body, case_id=case.id)
+    log_audit('case_quick_update', target_type='Case', target_id=case.id,
+              details=f'kind={kind} recipient={recipient} status={status} '
+                      f'by={current_user.username}')
+    dispatch_event('case.commented', {
+        'case_id': case.id, 'comment_id': comment.id,
+        'author_id': current_user.id, 'quick_update': kind}, case.id)
+    if delivered:
+        flash('Customer update sent')
+    else:
+        flash(f'Update logged, but email status is {status}', 'error')
+    return redirect(url_for('cases.view_case', case_id=case_id))

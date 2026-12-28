@@ -13,6 +13,28 @@
     </div>
 </div>
 
+{% if saved_views %}
+<div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+    <span class="text-muted">Saved views:</span>
+    {% for view in saved_views %}
+        <a class="btn btn-sm btn-outline-info" href="{{ url_for('cases.all_cases') }}{% if view.query_string %}?{{ view.query_string }}{% endif %}">{{ view.name }}{% if view.is_shared %} (shared){% endif %}</a>
+        {% if view.user_id == current_user.id or current_user.is_admin %}
+        <form method="POST" action="{{ url_for('cases.delete_saved_view', view_id=view.id) }}" class="d-inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="btn btn-sm btn-outline-danger" aria-label="Delete saved view {{ view.name }}">&times;</button>
+        </form>
+        {% endif %}
+    {% endfor %}
+</div>
+{% endif %}
+<form method="POST" action="{{ url_for('cases.create_saved_view') }}" class="d-flex gap-2 align-items-center mb-2 flex-wrap">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="query_string" value="{{ current_query }}">
+    <input name="name" class="form-control form-control-sm" placeholder="Save current view as..." style="width:200px;" required>
+    <label class="form-check-label small"><input type="checkbox" name="is_shared" value="1" class="form-check-input me-1">Share with staff</label>
+    <button class="btn btn-sm btn-outline-secondary">Save view</button>
+</form>
+
 <!-- Search / filter bar -->
 <div class="d-flex justify-content-between align-items-center mb-2 gap-2 flex-wrap">
     <form method="GET" class="d-flex gap-2 align-items-center flex-grow-1 flex-wrap">
@@ -37,9 +59,13 @@
         <input type="text" name="q" class="form-control form-control-sm" style="width: 180px;" placeholder="Search..." value="{{ q or '' }}">
         <input type="date" name="date_from" class="form-control form-control-sm" style="width: auto;" value="{{ date_from or '' }}" title="From date">
         <input type="date" name="date_to" class="form-control form-control-sm" style="width: auto;" value="{{ date_to or '' }}" title="To date">
+        <select name="tag" class="form-select form-select-sm" style="width: auto;" aria-label="Filter by tag">
+            <option value="">All tags</option>
+            {% for t in all_tags %}<option value="{{ t.name }}" {{ 'selected' if tag_filter|lower == t.name|lower }}>{{ t.name }}</option>{% endfor %}
+        </select>
         <button type="submit" class="btn btn-sm btn-outline-primary"><i class="fas fa-search"></i></button>
         {% if q or date_from or date_to %}<a href="{{ url_for('cases.all_cases', resolved=1 if show_resolved else 0) }}" class="btn btn-sm btn-outline-secondary">Clear</a>{% endif %}
-        <a href="{{ url_for('cases.export_all_cases', resolved=1 if show_resolved else 0, q=q, field=field, date_from=date_from, date_to=date_to) }}" class="btn btn-sm btn-outline-secondary" title="Export CSV"><i class="fas fa-download"></i></a>
+        <a href="{{ url_for('cases.export_all_cases', resolved=1 if show_resolved else 0, q=q, field=field, date_from=date_from, date_to=date_to) }}" class="btn btn-sm btn-outline-secondary" title="Export CSV" aria-label="Export cases CSV"><i class="fas fa-download" aria-hidden="true"></i></a>
     </form>
     <div class="d-flex gap-2">
         <a href="{{ url_for('cases.all_cases', resolved=0) }}" class="btn btn-sm {{ 'btn-primary' if not show_resolved else 'btn-outline-secondary' }}">Open</a>
@@ -136,7 +162,7 @@
                             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                             <input type="hidden" name="case_ids" value="{{ case.id }}">
                             <input type="hidden" name="action" value="delete">
-                            <button type="submit" class="btn btn-sm btn-outline-danger" title="Soft delete"><i class="fas fa-trash"></i></button>
+                            <button type="submit" class="btn btn-sm btn-outline-danger" title="Soft delete" aria-label="Soft-delete case"><i class="fas fa-trash" aria-hidden="true"></i></button>
                         </form>
                     </div>
                 </td>

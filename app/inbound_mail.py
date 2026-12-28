@@ -25,7 +25,7 @@ from sqlalchemy import func
 from app import db
 from app.attachments import save_attachment_payload
 from app.audit import log_audit
-from app.models import Case, Comment, EmailLog, User
+from app.models import Case, Comment, EmailLog, InboundReview, User
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +91,10 @@ def parse_inbound_message(raw):
         message_id = f'<inbound-{digest}@instantcasemanagement.local>'
     subject = str(message.get('Subject') or '(no subject)')
     sender = parseaddr(str(message.get('From') or ''))[1]
+    recipients = []
+    for header in ('To', 'Cc', 'Delivered-To', 'X-Original-To', 'Reply-To'):
+        values = message.get_all(header) or []
+        recipients.extend(str(v) for v in values)
     tag = CASE_TAG_RE.search(subject)
     attachments = []
     for part in message.walk():
@@ -110,6 +114,7 @@ def parse_inbound_message(raw):
         'case_id': int(tag.group(1)) if tag else None,
         'in_reply_to': str(message.get('In-Reply-To') or ''),
         'references': str(message.get('References') or ''),
+        'recipients': recipients,
         'attachments': attachments,
     }
 
@@ -121,7 +126,13 @@ def _thread_ids(parsed):
 
 
 def resolve_case(parsed):
-    """Route by explicit subject tag first, then by outgoing Message-ID."""
+    """Route by per-case reply token first, then subject tag or thread ID."""
+    from app.reply_tokens import token_from_recipients
+    token = token_from_recipients(parsed.get('recipients'))
+    if token:
+        case = Case.query.filter_by(reply_token=token).first()
+        if case is not None and case.deleted_at is None:
+            return case
     if parsed['case_id']:
         case = Case.query.get(parsed['case_id'])
         if case is not None and case.deleted_at is None:
@@ -195,8 +206,18 @@ def process_message(raw):
 
     case = resolve_case(parsed)
     if case is None:
-        _log_inbound(parsed, None, 'No case matched subject or thread')
-        return {'status': 'unrouted', 'message_id': parsed['message_id']}
+        review = InboundReview.query.filter_by(
+            message_id=parsed['message_id']).first()
+        if review is None:
+            review = InboundReview(
+                message_id=parsed['message_id'], sender=parsed['sender'],
+                subject=parsed['subject'][:300], body=parsed['body'] or '',
+                status='pending')
+            db.session.add(review)
+            db.session.commit()
+        _log_inbound(parsed, None, 'No case matched subject, thread or reply token')
+        return {'status': 'unrouted', 'message_id': parsed['message_id'],
+                'review_id': review.id}
     if not _sender_is_authorized(case, parsed['sender']):
         _log_inbound(parsed, None,
                      f'Sender not authorized for case #{case.id}')

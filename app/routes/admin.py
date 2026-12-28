@@ -14,7 +14,9 @@ from app.models import (User, Group, Holiday, InventoryItem, RecoveryCode,
                         Case, CaseState, CaseType, CaseCategory,
                         OrgSetting, RoutingRule, CaseStateTransition,
                         CaseStateHistory, LoginAttempt, OLAEvent,
-                        EmailLog, EmailTemplate, AuthToken)
+                        EmailLog, EmailTemplate, AuthToken, Webhook,
+                        SlaPolicy, EscalationRule, ScheduledReport,
+                        InboundReview, Comment, CaseClock)
 from app.forms import (GroupForm, UserGroupForm, CaseStateForm, HolidayForm,
                        InventoryItemForm, AdminPasswordResetForm,
                        CaseTypeForm, CaseCategoryForm, AdminEditUserForm,
@@ -478,6 +480,11 @@ def reactivate_user(user_id):
     if not user.is_active:
         user.is_active = True
         user.disabled_at = None
+        # M4: reactivation also starts a fresh session version and revokes
+        # any tokens issued before deactivation.
+        user.auth_version += 1
+        AuthToken.query.filter_by(user_id=user.id).update(
+            {'used_at': datetime.utcnow()}, synchronize_session=False)
         db.session.commit()
         log_audit('user_reactivate', target_type='User', target_id=user.id,
                   details=f'username="{user.username}"')
@@ -911,6 +918,7 @@ def _routing_form_values(form):
         'submitter_id': form.submitter_id.data or None,
         'group_id': form.group_id.data or None,
         'assignee_id': form.assignee_id.data or None,
+        'strategy': form.strategy.data if hasattr(form, 'strategy') else 'fixed',
         'precedence': form.precedence.data,
         'enabled': bool(form.enabled.data),
     }
@@ -1613,3 +1621,267 @@ def export_login_history():
             attempt.username or '', attempt.ip,
             'success' if attempt.success else 'failure'])
     return csv_response(rows, 'login_history.csv')
+
+
+@admin_bp.route('/webhooks', methods=['GET', 'POST'])
+@login_required
+@admin_required
+def webhooks():
+    from app.webhooks import EVENT_NAMES
+    if request.method == 'POST':
+        url = (request.form.get('url') or '').strip()
+        if not (url.startswith('http://') or url.startswith('https://')):
+            flash('Webhook URL must start with http:// or https://')
+            return redirect(url_for('admin.webhooks'))
+        events = request.form.getlist('events') or ['*']
+        secret = (request.form.get('secret') or '').strip() or os.urandom(24).hex()
+        hook = Webhook(url=url[:500], secret=secret[:200],
+                       events=','.join(events)[:500],
+                       created_by_id=current_user.id)
+        db.session.add(hook)
+        db.session.commit()
+        log_audit('webhook_create', target_type='Webhook', target_id=hook.id,
+                  details=f'url={hook.url} events={hook.events}')
+        flash('Webhook created')
+        return redirect(url_for('admin.webhooks'))
+    hooks = Webhook.query.order_by(Webhook.id.desc()).all()
+    return render_template('admin/webhooks.html', hooks=hooks,
+                           event_names=EVENT_NAMES)
+
+
+@admin_bp.route('/webhooks/<int:hook_id>/toggle', methods=['POST'])
+@login_required
+@admin_required
+def toggle_webhook(hook_id):
+    hook = Webhook.query.get_or_404(hook_id)
+    hook.enabled = not hook.enabled
+    db.session.commit()
+    flash('Webhook updated')
+    return redirect(url_for('admin.webhooks'))
+
+
+@admin_bp.route('/webhooks/<int:hook_id>/delete', methods=['POST'])
+@login_required
+@admin_required
+def delete_webhook(hook_id):
+    hook = Webhook.query.get_or_404(hook_id)
+    db.session.delete(hook)
+    db.session.commit()
+    log_audit('webhook_delete', target_type='Webhook', target_id=hook_id,
+              details=f'url={hook.url}')
+    flash('Webhook deleted')
+    return redirect(url_for('admin.webhooks'))
+
+
+@admin_bp.route('/sla-policies', methods=['GET', 'POST'])
+@login_required
+@admin_required
+def sla_policies():
+    if request.method == 'POST':
+        name = (request.form.get('name') or '').strip()[:100]
+        try:
+            hours = float(request.form.get('hours') or 0)
+        except ValueError:
+            hours = 0
+        if not name or hours <= 0:
+            flash('A policy name and positive hours are required')
+            return redirect(url_for('admin.sla_policies'))
+        policy = SlaPolicy(
+            name=name, hours=hours,
+            case_type=(request.form.get('case_type') or '').strip() or None,
+            priority=(request.form.get('priority') or '').strip().upper() or None,
+            service_tier=(request.form.get('service_tier') or '').strip() or None,
+            customer_email=(request.form.get('customer_email') or '').strip() or None,
+            enabled=True)
+        db.session.add(policy)
+        db.session.commit()
+        log_audit('sla_policy_create', target_type='SlaPolicy',
+                  target_id=policy.id, details=f'name="{name}" hours={hours}')
+        flash('SLA policy created')
+        return redirect(url_for('admin.sla_policies'))
+    policies = SlaPolicy.query.order_by(SlaPolicy.id.desc()).all()
+    return render_template('admin/sla_policies.html', policies=policies,
+                           priorities=Case.PRIORITY_LEVELS)
+
+
+@admin_bp.route('/sla-policies/<int:policy_id>/delete', methods=['POST'])
+@login_required
+@admin_required
+def delete_sla_policy(policy_id):
+    policy = SlaPolicy.query.get_or_404(policy_id)
+    db.session.delete(policy)
+    db.session.commit()
+    flash('SLA policy deleted')
+    return redirect(url_for('admin.sla_policies'))
+
+
+@admin_bp.route('/escalation-rules', methods=['GET', 'POST'])
+@login_required
+@admin_required
+def escalation_rules():
+    if request.method == 'POST':
+        name = (request.form.get('name') or '').strip()[:100]
+        try:
+            threshold = float(request.form.get('threshold_pct') or 100)
+        except ValueError:
+            threshold = 100
+        role = request.form.get('recipient_role') or 'group_manager'
+        if role not in ('group_manager', 'admin', 'assignee', 'group_members'):
+            role = 'group_manager'
+        if not name:
+            flash('A rule name is required')
+            return redirect(url_for('admin.escalation_rules'))
+        rule = EscalationRule(name=name, threshold_pct=max(1.0, threshold),
+                              recipient_role=role, enabled=True)
+        db.session.add(rule)
+        db.session.commit()
+        log_audit('escalation_rule_create', target_type='EscalationRule',
+                  target_id=rule.id, details=f'name="{name}"')
+        flash('Escalation rule created')
+        return redirect(url_for('admin.escalation_rules'))
+    rules = EscalationRule.query.order_by(EscalationRule.threshold_pct).all()
+    return render_template('admin/escalation_rules.html', rules=rules)
+
+
+@admin_bp.route('/escalation-rules/<int:rule_id>/delete', methods=['POST'])
+@login_required
+@admin_required
+def delete_escalation_rule(rule_id):
+    rule = EscalationRule.query.get_or_404(rule_id)
+    db.session.delete(rule)
+    db.session.commit()
+    flash('Escalation rule deleted')
+    return redirect(url_for('admin.escalation_rules'))
+
+
+@admin_bp.route('/scheduled-reports', methods=['GET', 'POST'])
+@login_required
+@admin_required
+def scheduled_reports():
+    if request.method == 'POST':
+        name = (request.form.get('name') or '').strip()[:100]
+        recipient = (request.form.get('recipient') or '').strip()
+        if not name or '@' not in recipient:
+            flash('Name and a valid recipient email are required')
+            return redirect(url_for('admin.scheduled_reports'))
+        frequency = request.form.get('frequency') or 'daily'
+        if frequency not in ('daily', 'weekly', 'monthly'):
+            frequency = 'daily'
+        report = ScheduledReport(
+            name=name, recipient=recipient[:320],
+            filters=(request.form.get('filters') or '').strip()[:2000],
+            frequency=frequency, created_by_id=current_user.id)
+        db.session.add(report)
+        db.session.commit()
+        log_audit('scheduled_report_create', target_type='ScheduledReport',
+                  target_id=report.id, details=f'name="{name}"')
+        flash('Scheduled report created')
+        return redirect(url_for('admin.scheduled_reports'))
+    reports = ScheduledReport.query.order_by(ScheduledReport.id.desc()).all()
+    return render_template('admin/scheduled_reports.html', reports=reports)
+
+
+@admin_bp.route('/scheduled-reports/<int:report_id>/delete', methods=['POST'])
+@login_required
+@admin_required
+def delete_scheduled_report(report_id):
+    report = ScheduledReport.query.get_or_404(report_id)
+    db.session.delete(report)
+    db.session.commit()
+    flash('Scheduled report deleted')
+    return redirect(url_for('admin.scheduled_reports'))
+
+
+@admin_bp.route('/scheduled-reports/<int:report_id>/run', methods=['POST'])
+@login_required
+@admin_required
+def run_scheduled_report_now(report_id):
+    report = ScheduledReport.query.get_or_404(report_id)
+    from app.scheduler import send_scheduled_report
+    ok = send_scheduled_report(report, force=True)
+    flash('Report sent' if ok else 'Report could not be sent',
+          'success' if ok else 'error')
+    return redirect(url_for('admin.scheduled_reports'))
+
+
+@admin_bp.route('/inbound-review')
+@login_required
+@admin_required
+def inbound_reviews():
+    status = request.args.get('status', 'pending')
+    query = InboundReview.query
+    if status in ('pending', 'dismissed', 'linked'):
+        query = query.filter_by(status=status)
+    else:
+        status = 'all'
+    reviews = query.order_by(InboundReview.created_at.desc()).limit(200).all()
+    return render_template('admin/inbound_reviews.html', reviews=reviews,
+                           status=status)
+
+
+@admin_bp.route('/inbound-review/<int:review_id>/dismiss', methods=['POST'])
+@login_required
+@admin_required
+def dismiss_inbound_review(review_id):
+    review = InboundReview.query.get_or_404(review_id)
+    review.status = 'dismissed'
+    db.session.commit()
+    flash('Message dismissed')
+    return redirect(url_for('admin.inbound_reviews'))
+
+
+@admin_bp.route('/inbound-review/<int:review_id>/link', methods=['POST'])
+@login_required
+@admin_required
+def link_inbound_review(review_id):
+    review = InboundReview.query.get_or_404(review_id)
+    case_id = request.form.get('case_id', type=int)
+    case = Case.query.filter_by(id=case_id, deleted_at=None).first()
+    if case is None:
+        flash('Select a valid case')
+        return redirect(url_for('admin.inbound_reviews'))
+    content = (f'Inbound email from {review.sender or "unknown"}: '
+               f'{review.subject}\n\n{review.body}')
+    db.session.add(Comment(content=content, case_id=case.id,
+                           user_id=current_user.id, is_internal=True))
+    review.status = 'linked'
+    review.case_id = case.id
+    db.session.commit()
+    log_audit('inbound_review_link', target_type='InboundReview',
+              target_id=review.id, details=f'case_id={case.id}')
+    flash(f'Message linked to case #{case.id}')
+    return redirect(url_for('admin.inbound_reviews'))
+
+
+@admin_bp.route('/workload')
+@login_required
+def workload():
+    """Staff workload view: open, breached, and unassigned counts."""
+    if not current_user.is_staff:
+        flash('Access denied')
+        return redirect(url_for('cases.dashboard'))
+    allowed_group_ids = ([g.id for g in Group.query.all()]
+                         if current_user.is_admin else
+                         [g.id for g in current_user.groups])
+    staff = User.query.filter(User.is_staff == True,
+                              User.is_active.is_(True)).order_by(User.username).all()
+    if not current_user.is_admin:
+        staff = [u for u in staff
+                 if any(g.id in allowed_group_ids for g in u.groups)]
+    rows = []
+    for member in staff:
+        open_count = Case.query.filter(
+            Case.assigned_to_id == member.id, Case.status != 'resolved',
+            Case.deleted_at.is_(None)).count()
+        breached = Case.query.filter(
+            Case.assigned_to_id == member.id, Case.status != 'resolved',
+            Case.deleted_at.is_(None),
+            db.or_(Case.sla_status == 'red', Case.ola_status == 'red')).count()
+        rows.append({'user': member, 'open': open_count, 'breached': breached})
+    rows.sort(key=lambda r: (r['open'], r['user'].username))
+    unassigned = Case.query.filter(
+        Case.assigned_to_id.is_(None), Case.status != 'resolved',
+        Case.deleted_at.is_(None),
+        Case.assignment_group_id.in_(allowed_group_ids) if allowed_group_ids else db.false()).count()
+    return render_template('admin/workload.html', rows=rows,
+                           unassigned=unassigned)

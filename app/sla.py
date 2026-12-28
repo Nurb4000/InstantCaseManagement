@@ -34,7 +34,13 @@ def get_org_business_hours_elapsed(start, end):
 
 
 def _live_case_type_sla_hours(case):
-    """Current configuration target (ignores the case's frozen snapshot)."""
+    """Current configuration target, including priority/customer SLA policies."""
+    from app.models import SlaPolicy
+    policies = SlaPolicy.query.filter_by(enabled=True).all()
+    matches = [p for p in policies if p.matches(case)]
+    if matches:
+        best = max(matches, key=lambda p: (p.specificity(), -p.id))
+        return best.hours if best.hours else 0
     if not case.case_type:
         return 0
     ct = CaseType.query.filter_by(name=case.case_type).first()
@@ -101,13 +107,20 @@ def get_sla_remaining_hours(case):
 
 
 def _log_and_notify(case, event_type, details):
-    _log_sla_event(case, event_type, details=details)
+    if not _log_sla_event(case, event_type, details=details):
+        return
     label = event_type.replace('sla_', 'SLA ').title()
     notify_escalation(case, label, details)
     # F7: surface an in-app notification when the SLA target is actually breached.
     if event_type == 'sla_red':
         from app.email import _create_breach_notification
+        from app.escalation_rules import notify_extra_levels
+        from app.webhooks import dispatch_event
         _create_breach_notification(case, 'sla_breach', label, details)
+        notify_extra_levels(case, get_sla_pct(case), details,
+                            preference_event='sla_breach')
+        dispatch_event('case.breached', {
+            'case_id': case.id, 'kind': 'sla', 'details': details}, case.id)
 
 
 # SLA escalation thresholds, lowest -> highest severity.
@@ -125,11 +138,9 @@ def _catch_up_events(case, color, pct):
     from app.escalation import log_threshold_catchup
 
     def has_event(key):
-        query = SLAEvent.query.filter_by(case_id=case.id,
-                                         event_type=f'sla_{key}')
-        if case.sla_started_at is not None:
-            query = query.filter(SLAEvent.timestamp >= case.sla_started_at)
-        return bool(query.first())
+        from app.timers import cycle_has_event
+        return cycle_has_event(SLAEvent, case.id, f'sla_{key}',
+                               case.sla_started_at)
 
     def log_and_notify(key):
         _log_and_notify(case, f'sla_{key}', _sla_details(key, pct))
@@ -164,14 +175,17 @@ def update_sla(case):
 
 
 def _log_sla_event(case, event_type, details=None):
-    event = SLAEvent(
+    from app.timers import log_event_once
+    threshold = (event_type.startswith('sla_')
+                 and event_type.split('_', 1)[1] in SLA_LEVELS)
+    return log_event_once(
+        SLAEvent,
+        cycle_started_at=case.sla_started_at if threshold else None,
         case_id=case.id,
         event_type=event_type,
         details=details,
-        timestamp=datetime.utcnow()
+        timestamp=datetime.utcnow(),
     )
-    db.session.add(event)
-    db.session.commit()
 
 
 def start_sla(case):
@@ -204,6 +218,10 @@ def stop_sla(case):
                 case, 'sla_red',
                 details=(f'SLA breached at resolution: {elapsed:.2f} '
                          f'business hours (target {target}h)'))
+            from app.webhooks import dispatch_event
+            dispatch_event('case.breached', {
+                'case_id': case.id, 'kind': 'sla',
+                'details': 'breached at resolution'}, case.id)
     _log_sla_event(case, 'sla_stopped',
                    details=f'SLA stopped at {elapsed:.2f} business hours (target {target}h)')
     case.sla_started_at = None
@@ -218,6 +236,7 @@ def pause_sla(case, reason=None):
     if case.sla_started_at is None or case.sla_paused_at is not None:
         return
     case.sla_paused_at = datetime.utcnow()
+    case.sla_pause_reason = reason or 'Paused'
     db.session.commit()
     detail = (f'SLA paused at state change to "{reason}"' if reason
               else 'SLA paused')
@@ -232,6 +251,7 @@ def resume_sla(case, reason=None):
         case.sla_paused_at, datetime.utcnow()) * 3600.0)
     case.sla_total_paused_seconds = (case.sla_total_paused_seconds or 0) + int(paused_seconds)
     case.sla_paused_at = None
+    case.sla_pause_reason = None
     db.session.commit()
     detail = f'SLA resumed after {paused_seconds:.0f}s of paused business time'
     if reason:

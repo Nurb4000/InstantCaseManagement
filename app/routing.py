@@ -11,7 +11,7 @@ from sqlalchemy import or_
 
 from app import db
 from app.audit import log_audit
-from app.models import Group, RoutingRule
+from app.models import Case, Group, RoutingRule, User
 
 
 def match_rule(case_type=None, category=None, priority=None, submitter_id=None):
@@ -44,6 +44,29 @@ def apply_routing(case, *, overwrite=False, actor=None, audit=True):
                       case.user_id)
     group = rule.group if rule else None
     assignee = rule.assignee if rule else None
+    if rule is not None and rule.strategy in ('least_load', 'round_robin'):
+        candidates = [u for u in (group.users if group else
+                                  User.query.filter(User.is_staff == True,
+                                                    User.is_active.is_(True)).all())
+                      if u.is_staff and u.is_active] if group else \
+            User.query.filter(User.is_staff == True,
+                              User.is_active.is_(True)).order_by(User.id).all()
+        if candidates:
+            if rule.strategy == 'round_robin':
+                ordered = sorted(candidates, key=lambda u: u.id)
+                picked = next((u for u in ordered
+                               if u.id > (rule.last_assigned_id or 0)), ordered[0])
+                rule.last_assigned_id = picked.id
+            else:
+                def open_count(user):
+                    return Case.query.filter(
+                        Case.assigned_to_id == user.id,
+                        Case.status != 'resolved',
+                        Case.deleted_at.is_(None)).count()
+                picked = min(candidates, key=lambda u: (open_count(u), u.username))
+            assignee = picked
+        else:
+            assignee = None
     if group is None and overwrite:
         # Preserve the old default when no rule covers the submission.
         group = Group.query.filter_by(name='Triage').first()

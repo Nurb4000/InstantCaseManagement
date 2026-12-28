@@ -55,12 +55,16 @@ def test_report_filters_and_every_breakdown_row_links_to_cases(staff_client, app
     assert 'value="P1" selected' in filtered.get_data(as_text=True)
 
 
-def test_compliance_counts_open_breaches_and_at_risk_cases(app, staff_client):
+def test_compliance_counts_open_breaches_and_at_risk_cases(app, staff_client,
+                                                           monkeypatch):
     ids = _client_filters(app)
     breached = _case(app, 'Open Breach', group_id=ids['group'], user_id=ids['user'])
     at_risk = _case(app, 'At Risk Case', group_id=ids['group'], user_id=ids['user'],
-                    sla_target_hours_snapshot=0.01,
-                    sla_started_at=datetime(2026, 3, 2, 10, 0, 0))
+                    sla_target_hours_snapshot=1,
+                    sla_started_at=datetime.utcnow())
+    # The live clock is below target (not breached) but inside the final 25%.
+    monkeypatch.setattr('app.routes.reports.get_sla_remaining_hours',
+                        lambda case: 0.1)
     resolved_ok = _case(app, 'Resolved Met', group_id=ids['group'],
                         user_id=ids['user'], status='resolved',
                         resolved_date=datetime.utcnow() - timedelta(days=1))

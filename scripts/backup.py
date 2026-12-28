@@ -30,6 +30,14 @@ def main():
         if not check or check[0] != 'ok':
             source.close()
             raise SystemExit(f'Database failed integrity check: {db_path}')
+        tables = {row[0] for row in source.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        core = {'user', 'case', 'alembic_version'}
+        if tables & core and not core.issubset(tables):
+            source.close()
+            missing = ', '.join(sorted(core - tables))
+            raise SystemExit(
+                f'Database schema is incomplete ({missing}): {db_path}')
     except sqlite3.Error as exc:
         raise SystemExit(f'Cannot open database {db_path}: {exc}')
 

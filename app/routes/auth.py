@@ -1,4 +1,6 @@
+import hashlib
 import os
+import secrets
 from datetime import datetime
 
 from flask import Blueprint, render_template, redirect, url_for, flash, request, session
@@ -7,9 +9,10 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 
 from app import db, limiter, login_manager, auth_security
+from app.audit import log_audit
 from app.auth_tokens import TooManyTokens, consume_token, hash_token, issue_token
 from app.email import send_email, send_email_result
-from app.models import AuthToken, User
+from app.models import ApiToken, AuthToken, User
 from app.forms import (LoginForm, RegisterForm, ChangePasswordForm,
                        ForgotPasswordForm, ResetPasswordForm, LoginMfaForm,
                        TwoFactorEnableForm, TwoFactorDisableForm)
@@ -165,8 +168,19 @@ def reset_password(token):
     return render_template('reset_password.html', form=form, token=token)
 
 
+def _register_email_key():
+    """M8: add a per-email throttle on top of the per-IP register limit."""
+    from flask_limiter.util import get_remote_address
+    if request.method == 'POST':
+        email = (request.form.get('email') or '').strip().lower()
+        if email:
+            return f'register-email:{email}'
+    return f'register-ip:{get_remote_address()}'
+
+
 @auth_bp.route('/register', methods=['GET', 'POST'])
 @limiter.limit('10 per minute')
+@limiter.limit('5 per hour', key_func=_register_email_key)
 def register():
     # S8: self-registration is opt-out. Admins can close registration (e.g. for
     # admin-approved onboarding) by setting ALLOW_SELF_REGISTRATION=false.
@@ -470,3 +484,67 @@ def regenerate_recovery_codes():
         return render_template('two_factor_recovery_codes.html', codes=codes)
     flash('Current password is incorrect')
     return redirect(url_for('auth.two_factor_settings'))
+
+
+@auth_bp.route('/settings/appearance', methods=['GET', 'POST'])
+@login_required
+def appearance_settings():
+    """Theme and personal display timezone preferences."""
+    if request.method == 'POST':
+        theme = (request.form.get('theme') or 'dark').strip()
+        if theme not in ('dark', 'light', 'high_contrast'):
+            flash('Select a valid theme', 'error')
+            return redirect(url_for('auth.appearance_settings'))
+        tz_name = (request.form.get('timezone') or '').strip()
+        if tz_name:
+            from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+            try:
+                ZoneInfo(tz_name)
+            except (ZoneInfoNotFoundError, ValueError, TypeError):
+                flash('Unknown timezone (use an IANA name such as Europe/London).',
+                      'error')
+                return redirect(url_for('auth.appearance_settings'))
+        current_user.theme = theme
+        current_user.timezone = tz_name or None
+        db.session.commit()
+        flash('Appearance settings saved')
+        return redirect(url_for('auth.appearance_settings'))
+    return render_template('appearance_settings.html')
+
+
+@auth_bp.route('/settings/api-tokens', methods=['GET', 'POST'])
+@login_required
+def api_tokens():
+    """Create and revoke bearer tokens for the automation API."""
+    new_token = None
+    if request.method == 'POST':
+        name = (request.form.get('name') or 'API token').strip()[:100] or 'API token'
+        raw = 'cms_' + secrets.token_urlsafe(32)
+        token = ApiToken(
+            user_id=current_user.id, name=name,
+            token_hash=hashlib.sha256(raw.encode()).hexdigest(),
+            prefix=raw[:12])
+        db.session.add(token)
+        db.session.commit()
+        log_audit('api_token_create', target_type='ApiToken', target_id=token.id,
+                  details=f'name="{name}" prefix={token.prefix}')
+        new_token = raw
+        flash('API token created. Copy it now; it will not be shown again.')
+    tokens = (ApiToken.query.filter_by(user_id=current_user.id)
+              .order_by(ApiToken.created_at.desc()).all())
+    return render_template('api_tokens.html', tokens=tokens,
+                           new_token=new_token)
+
+
+@auth_bp.route('/settings/api-tokens/<int:token_id>/revoke', methods=['POST'])
+@login_required
+def revoke_api_token(token_id):
+    token = ApiToken.query.filter_by(id=token_id,
+                                     user_id=current_user.id).first_or_404()
+    if token.revoked_at is None:
+        token.revoked_at = datetime.utcnow()
+        db.session.commit()
+        log_audit('api_token_revoke', target_type='ApiToken', target_id=token.id,
+                  details=f'prefix={token.prefix}')
+        flash('API token revoked')
+    return redirect(url_for('auth.api_tokens'))

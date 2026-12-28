@@ -10,7 +10,7 @@
     </div>
     <div class="col-md-10">
         <div class="d-flex justify-content-between align-items-center mb-3">
-            <h2 class="mb-0">My Cases <a href="{{ url_for('cases.export_user', q=q, field=field, date_from=date_from, date_to=date_to) }}" class="btn btn-sm btn-outline-secondary" title="Export CSV"><i class="fas fa-download"></i></a></h2>
+            <h2 class="mb-0">My Cases <a href="{{ url_for('cases.export_user', q=q, field=field, date_from=date_from, date_to=date_to) }}" class="btn btn-sm btn-outline-secondary" title="Export CSV" aria-label="Export my cases CSV"><i class="fas fa-download" aria-hidden="true"></i></a></h2>
             <form method="GET" class="d-flex gap-2 align-items-center flex-wrap">
                 <select name="field" class="form-select form-select-sm" style="width: auto;">
                     <option value="all" {{ 'selected' if field == 'all' }}>All Fields</option>
@@ -47,8 +47,8 @@
                             <div class="d-flex justify-content-between align-items-center">
                                 <span class="badge bg-secondary">{{ case.category }}</span>
                                 {% if case.priority %}<span class="badge bg-{{ case.priority_badge_class }} me-1">{{ case.priority_label }}</span>{% endif %}
-                                {% if case.sla_status %}<span class="ola-dot ola-{{ case.sla_status }}" title="SLA {{ case.sla_status }}"></span>{% endif %}
-                                {% if case.ola_status %}<span class="ola-dot ola-{{ case.ola_status }}" title="OLA {{ case.ola_status }}"></span>{% endif %}
+                                {% if case.sla_status %}<span class="ola-dot ola-{{ case.sla_status }}" aria-hidden="true"></span><span class="visually-hidden">SLA {{ case.sla_status }}.</span>{% endif %}
+                                {% if case.ola_status %}<span class="ola-dot ola-{{ case.ola_status }}" aria-hidden="true"></span><span class="visually-hidden">OLA {{ case.ola_status }}.</span>{% endif %}
                                 <div>
                                     {% if case.state %}<span class="badge bg-secondary me-1">{{ case.state.name }}</span>{% endif %}
                                     <span class="status-{{ case.status }}">{{ case.status.title() }}</span>

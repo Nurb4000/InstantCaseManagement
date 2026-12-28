@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block content %}
+<h2 class="mb-3">Staff Workload</h2>
+<p class="text-muted">Unassigned cases in your groups: <strong>{{ unassigned }}</strong></p>
+<table class="table table-dark table-hover">
+    <thead><tr><th>Staff member</th><th>Open cases</th><th>Breached (SLA or OLA)</th><th></th></tr></thead>
+    <tbody>
+    {% for row in rows %}
+    <tr>
+        <td>{{ row.user.username }}</td><td>{{ row.open }}</td><td>{{ row.breached }}</td>
+        <td><a class="btn btn-sm btn-outline-secondary" href="{{ url_for('cases.all_cases', assignee_id=row.user.id) }}">View cases</a></td>
+    </tr>
+    {% else %}<tr><td colspan="4" class="text-muted">No staff found.</td></tr>{% endfor %}
+    </tbody>
+</table>
+<a href="{{ url_for('cases.dashboard') }}" class="btn btn-secondary">Back</a>
+{% endblock %}

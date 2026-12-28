@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block content %}
+<h2 class="mb-3">Webhooks</h2>
+<p class="text-muted">Send signed JSON events to external tools. Each request includes <code>X-Case-Signature: sha256=...</code>.</p>
+<div class="card card-body mb-4">
+    <h5>Add webhook</h5>
+    <form method="POST">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="row g-2">
+            <div class="col-md-6"><input name="url" class="form-control" placeholder="https://example.com/hook" required></div>
+            <div class="col-md-3"><input name="secret" class="form-control" placeholder="Signing secret (optional)"></div>
+            <div class="col-md-3"><button class="btn btn-primary w-100">Add webhook</button></div>
+        </div>
+        <div class="mt-2">
+            {% for event in event_names %}
+            <label class="me-3"><input type="checkbox" name="events" value="{{ event }}"> {{ event }}</label>
+            {% endfor %}
+            <label><input type="checkbox" name="events" value="*"> all events</label>
+        </div>
+    </form>
+</div>
+<table class="table table-dark table-hover">
+    <thead><tr><th>URL</th><th>Events</th><th>Enabled</th><th>Last call</th><th>Last status</th><th></th></tr></thead>
+    <tbody>
+    {% for hook in hooks %}
+    <tr>
+        <td class="text-break">{{ hook.url }}</td>
+        <td>{{ hook.events }}</td>
+        <td>{{ 'Yes' if hook.enabled else 'No' }}</td>
+        <td>{{ hook.last_called_at | local_fmt if hook.last_called_at else 'Never' }}</td>
+        <td>{{ hook.last_status or '' }}</td>
+        <td class="d-flex gap-1">
+            <form method="POST" action="{{ url_for('admin.toggle_webhook', hook_id=hook.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-secondary">Toggle</button></form>
+            <form method="POST" action="{{ url_for('admin.delete_webhook', hook_id=hook.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-danger">Delete</button></form>
+        </td>
+    </tr>
+    {% else %}<tr><td colspan="6" class="text-muted">No webhooks yet.</td></tr>{% endfor %}
+    </tbody>
+</table>
+<a href="{{ url_for('cases.dashboard') }}" class="btn btn-secondary">Back</a>
+{% endblock %}

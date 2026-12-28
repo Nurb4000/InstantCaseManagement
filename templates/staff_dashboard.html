@@ -64,7 +64,7 @@
                 </div>
             </div>
         </div>
-        <h3>Assigned Cases <a href="{{ url_for('cases.export_assigned', q=q, field=field, date_from=date_from, date_to=date_to) }}" class="btn btn-sm btn-outline-secondary" title="Export CSV"><i class="fas fa-download"></i></a></h3>
+        <h3>Assigned Cases <a href="{{ url_for('cases.export_assigned', q=q, field=field, date_from=date_from, date_to=date_to) }}" class="btn btn-sm btn-outline-secondary" title="Export CSV" aria-label="Export CSV"><i class="fas fa-download" aria-hidden="true"></i></a></h3>
         {% if assigned_page.items %}
             <div class="table-responsive">
                 <table class="table table-dark table-hover sortable">
@@ -91,18 +91,18 @@
                                 {% set color = ola_colors.get(case.id) %}
                                 {% if color %}
                                     {% set bh = ola_times.get(case.id, 0) %}
-                                    <span class="ola-dot ola-{{ color }}" title="{{ '%.1f'|format(bh) }} business hours ({{ color }})"></span>
+                                    <span class="ola-dot ola-{{ color }}" aria-hidden="true"></span><span class="visually-hidden">OLA {{ '%.1f'|format(bh) }} business hours, {{ color }}.</span>
                                 {% else %}
-                                    <span class="ola-dot ola-none" title="No active OLA"></span>
+                                    <span class="ola-dot ola-none" aria-hidden="true"></span><span class="visually-hidden">No active OLA.</span>
                                 {% endif %}
                             </td>
                             <td>
                                 {% set sc = sla_colors.get(case.id) %}
                                 {% if sc %}
                                     {% set sp = sla_pcts.get(case.id, 0) %}
-                                    <span class="ola-dot ola-{{ sc }}" title="SLA {{ '%.1f'|format(sp) }}% ({{ sc }})"></span>
+                                    <span class="ola-dot ola-{{ sc }}" aria-hidden="true"></span><span class="visually-hidden">SLA {{ '%.1f'|format(sp) }} percent, {{ sc }}.</span>
                                 {% else %}
-                                    <span class="ola-dot ola-none" title="No SLA"></span>
+                                    <span class="ola-dot ola-none" aria-hidden="true"></span><span class="visually-hidden">No SLA.</span>
                                 {% endif %}
                             </td>
                             <td>{{ case.id }}</td>
@@ -130,7 +130,7 @@
                 <p>You don't have any cases assigned to you right now.</p>
             </div>
         {% endif %}
-        <h3 class="mt-5" id="unassigned">Unassigned Cases in Your Groups <a href="{{ url_for('cases.export_unassigned', q=q, field=field, date_from=date_from, date_to=date_to) }}" class="btn btn-sm btn-outline-secondary" title="Export CSV"><i class="fas fa-download"></i></a></h3>
+        <h3 class="mt-5" id="unassigned">Unassigned Cases in Your Groups <a href="{{ url_for('cases.export_unassigned', q=q, field=field, date_from=date_from, date_to=date_to) }}" class="btn btn-sm btn-outline-secondary" title="Export CSV" aria-label="Export CSV"><i class="fas fa-download" aria-hidden="true"></i></a></h3>
         {% if unassigned_page.items %}
             <div class="table-responsive">
                 <table class="table table-dark table-hover sortable">
@@ -158,18 +158,18 @@
                                 {% set color = ola_colors.get(case.id) %}
                                 {% if color %}
                                     {% set bh = ola_times.get(case.id, 0) %}
-                                    <span class="ola-dot ola-{{ color }}" title="{{ '%.1f'|format(bh) }} business hours ({{ color }})"></span>
+                                    <span class="ola-dot ola-{{ color }}" aria-hidden="true"></span><span class="visually-hidden">OLA {{ '%.1f'|format(bh) }} business hours, {{ color }}.</span>
                                 {% else %}
-                                    <span class="ola-dot ola-none" title="No active OLA"></span>
+                                    <span class="ola-dot ola-none" aria-hidden="true"></span><span class="visually-hidden">No active OLA.</span>
                                 {% endif %}
                             </td>
                             <td>
                                 {% set sc = sla_colors.get(case.id) %}
                                 {% if sc %}
                                     {% set sp = sla_pcts.get(case.id, 0) %}
-                                    <span class="ola-dot ola-{{ sc }}" title="SLA {{ '%.1f'|format(sp) }}% ({{ sc }})"></span>
+                                    <span class="ola-dot ola-{{ sc }}" aria-hidden="true"></span><span class="visually-hidden">SLA {{ '%.1f'|format(sp) }} percent, {{ sc }}.</span>
                                 {% else %}
-                                    <span class="ola-dot ola-none" title="No SLA"></span>
+                                    <span class="ola-dot ola-none" aria-hidden="true"></span><span class="visually-hidden">No SLA.</span>
                                 {% endif %}
                             </td>
                             <td>{{ case.id }}</td>
@@ -199,7 +199,7 @@
             </div>
         {% endif %}
 
-        <h3 class="mt-5">Team Cases <a href="{{ url_for('cases.export_team', q=q, field=field, date_from=date_from, date_to=date_to) }}" class="btn btn-sm btn-outline-secondary" title="Export CSV"><i class="fas fa-download"></i></a></h3>
+        <h3 class="mt-5">Team Cases <a href="{{ url_for('cases.export_team', q=q, field=field, date_from=date_from, date_to=date_to) }}" class="btn btn-sm btn-outline-secondary" title="Export CSV" aria-label="Export CSV"><i class="fas fa-download" aria-hidden="true"></i></a></h3>
         {% if team_page.items %}
             <div class="table-responsive">
                 <table class="table table-dark table-hover sortable">
@@ -228,18 +228,18 @@
                                 {% set color = ola_colors.get(case.id) %}
                                 {% if color %}
                                     {% set bh = ola_times.get(case.id, 0) %}
-                                    <span class="ola-dot ola-{{ color }}" title="{{ '%.1f'|format(bh) }} business hours ({{ color }})"></span>
+                                    <span class="ola-dot ola-{{ color }}" aria-hidden="true"></span><span class="visually-hidden">OLA {{ '%.1f'|format(bh) }} business hours, {{ color }}.</span>
                                 {% else %}
-                                    <span class="ola-dot ola-none" title="No active OLA"></span>
+                                    <span class="ola-dot ola-none" aria-hidden="true"></span><span class="visually-hidden">No active OLA.</span>
                                 {% endif %}
                             </td>
                             <td>
                                 {% set sc = sla_colors.get(case.id) %}
                                 {% if sc %}
                                     {% set sp = sla_pcts.get(case.id, 0) %}
-                                    <span class="ola-dot ola-{{ sc }}" title="SLA {{ '%.1f'|format(sp) }}% ({{ sc }})"></span>
+                                    <span class="ola-dot ola-{{ sc }}" aria-hidden="true"></span><span class="visually-hidden">SLA {{ '%.1f'|format(sp) }} percent, {{ sc }}.</span>
                                 {% else %}
-                                    <span class="ola-dot ola-none" title="No SLA"></span>
+                                    <span class="ola-dot ola-none" aria-hidden="true"></span><span class="visually-hidden">No SLA.</span>
                                 {% endif %}
                             </td>
                             <td>{{ case.id }}</td>

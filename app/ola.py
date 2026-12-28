@@ -59,13 +59,17 @@ def _ola_elapsed(case):
 
 
 def _ola_log_and_notify(case, event_type, details):
-    _log_event(case, event_type, details=details)
+    if not _log_event(case, event_type, details=details):
+        return
     label = event_type.replace('ola_', 'OLA ').title()
     notify_escalation(case, label, details)
     # F7: surface an in-app notification when the OLA target is actually breached.
     if event_type == 'ola_red':
         from app.email import _create_breach_notification
+        from app.webhooks import dispatch_event
         _create_breach_notification(case, 'ola_breach', label, details)
+        dispatch_event('case.breached', {
+            'case_id': case.id, 'kind': 'ola', 'details': details}, case.id)
 
 
 # OLA escalation thresholds, lowest -> highest severity.
@@ -83,11 +87,9 @@ def _catch_up_events(case, color, elapsed):
     from app.escalation import log_threshold_catchup
 
     def has_event(key):
-        query = OLAEvent.query.filter_by(case_id=case.id,
-                                         event_type=f'ola_{key}')
-        if case.ola_started_at is not None:
-            query = query.filter(OLAEvent.timestamp >= case.ola_started_at)
-        return bool(query.first())
+        from app.timers import cycle_has_event
+        return cycle_has_event(OLAEvent, case.id, f'ola_{key}',
+                               case.ola_started_at)
 
     def log_and_notify(key):
         _ola_log_and_notify(case, f'ola_{key}', _ola_details(key, elapsed))
@@ -111,16 +113,19 @@ def update_ola(case):
 
 
 def _log_event(case, event_type, group_name=None, details=None):
-    event = OLAEvent(
+    from app.timers import log_event_once
+    threshold = (event_type.startswith('ola_')
+                 and event_type.split('_', 1)[1] in OLA_LEVELS)
+    return log_event_once(
+        OLAEvent,
+        cycle_started_at=case.ola_started_at if threshold else None,
         case_id=case.id,
         event_type=event_type,
         group_id=case.ola_group_id if group_name is None else None,
         group_name=group_name or (case.assignment_group.name if case.assignment_group else None),
         details=details,
-        timestamp=datetime.utcnow()
+        timestamp=datetime.utcnow(),
     )
-    db.session.add(event)
-    db.session.commit()
 
 
 def start_ola(case):

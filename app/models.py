@@ -10,6 +10,13 @@ user_groups = db.Table('user_groups',
     db.Column('group_id', db.Integer, db.ForeignKey('group.id'), primary_key=True)
 )
 
+case_tags = db.Table('case_tags',
+    db.Column('case_id', db.Integer, db.ForeignKey('case.id', ondelete='CASCADE'),
+              primary_key=True),
+    db.Column('tag_id', db.Integer, db.ForeignKey('tag.id', ondelete='CASCADE'),
+              primary_key=True)
+)
+
 
 class User(UserMixin, db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -50,6 +57,10 @@ class User(UserMixin, db.Model):
     notify_in_app = db.Column(db.Boolean, default=True, nullable=False)
     notify_email = db.Column(db.Boolean, default=True, nullable=False)
     notify_events = db.Column(db.Text, nullable=True)
+    # Display preferences: dark/light/high_contrast and optional IANA timezone.
+    theme = db.Column(db.String(20), nullable=False, default='dark',
+                      server_default='dark')
+    timezone = db.Column(db.String(64), nullable=True)
 
     groups = db.relationship('Group', secondary=user_groups, back_populates='users', lazy='select')
     managed_group = db.relationship('Group', back_populates='manager', lazy='select', uselist=False, foreign_keys='Group.manager_id')
@@ -350,6 +361,9 @@ class RoutingRule(db.Model):
                            server_default='100')
     enabled = db.Column(db.Boolean, nullable=False, default=True,
                         server_default='1')
+    strategy = db.Column(db.String(20), nullable=False, default='fixed',
+                         server_default='fixed')
+    last_assigned_id = db.Column(db.Integer, nullable=True)
 
     submitter = db.relationship('User', foreign_keys=[submitter_id])
     group = db.relationship('Group', foreign_keys=[group_id])
@@ -384,6 +398,11 @@ class Case(db.Model):
     # L4: optional, validated recipient for on-behalf submissions. The free-text
     # ``submitted_for`` remains a display name; notifications use this address.
     submitted_for_email = db.Column(db.String(320), nullable=True)
+    # Safe inbound reply token and optional service-tier SLA classification.
+    reply_token = db.Column(db.String(64), nullable=True, unique=True,
+                            index=True)
+    service_tier = db.Column(db.String(50), nullable=True)
+    sla_pause_reason = db.Column(db.Text, nullable=True)
     ola_started_at = db.Column(db.DateTime, nullable=True)
     ola_group_id = db.Column(db.Integer, db.ForeignKey('group.id'), nullable=True)
     sla_started_at = db.Column(db.DateTime, nullable=True)
@@ -488,6 +507,12 @@ class Case(db.Model):
                                  order_by='OLAEvent.timestamp')
     sla_events = db.relationship('SLAEvent', backref='case', lazy=True, cascade='all, delete-orphan',
                                  order_by='SLAEvent.timestamp')
+    tags = db.relationship('Tag', secondary=case_tags, back_populates='cases',
+                           lazy='select')
+    watchers = db.relationship('CaseWatcher', backref='case', lazy='select',
+                               cascade='all, delete-orphan')
+    clocks = db.relationship('CaseClock', backref='case', lazy='select',
+                             cascade='all, delete-orphan')
 
 
 class OLAEvent(db.Model):
@@ -498,6 +523,12 @@ class OLAEvent(db.Model):
     group_name = db.Column(db.String(100))
     timestamp = db.Column(db.DateTime, default=datetime.utcnow)
     details = db.Column(db.Text, nullable=True)
+    cycle_started_at = db.Column(db.DateTime, nullable=True)
+
+    __table_args__ = (
+        db.Index('uq_ola_event_threshold_cycle', 'case_id', 'event_type',
+                 'cycle_started_at', unique=True),
+    )
 
 
 class SLAEvent(db.Model):
@@ -506,6 +537,12 @@ class SLAEvent(db.Model):
     event_type = db.Column(db.String(50), nullable=False)
     timestamp = db.Column(db.DateTime, default=datetime.utcnow)
     details = db.Column(db.Text, nullable=True)
+    cycle_started_at = db.Column(db.DateTime, nullable=True)
+
+    __table_args__ = (
+        db.Index('uq_sla_event_threshold_cycle', 'case_id', 'event_type',
+                 'cycle_started_at', unique=True),
+    )
 
 
 class Notification(db.Model):
@@ -716,3 +753,184 @@ class Attachment(db.Model):
     __table_args__ = (
         db.Index('ix_attachment_deleted_at', 'deleted_at'),
     )
+
+
+class ApiToken(db.Model):
+    """Bearer token for the automation API. Only the SHA-256 hash is stored."""
+    __tablename__ = 'api_token'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'),
+                        nullable=False, index=True)
+    name = db.Column(db.String(100), nullable=False)
+    token_hash = db.Column(db.String(64), nullable=False, unique=True, index=True)
+    prefix = db.Column(db.String(12), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    last_used_at = db.Column(db.DateTime, nullable=True)
+    revoked_at = db.Column(db.DateTime, nullable=True)
+
+    user = db.relationship('User', foreign_keys=[user_id])
+
+
+class Webhook(db.Model):
+    """Outbound webhook endpoint for automation events."""
+    __tablename__ = 'webhook'
+
+    id = db.Column(db.Integer, primary_key=True)
+    url = db.Column(db.String(500), nullable=False)
+    secret = db.Column(db.String(200), nullable=False, default='')
+    events = db.Column(db.String(500), nullable=False, default='*')
+    enabled = db.Column(db.Boolean, nullable=False, default=True,
+                        server_default='1')
+    created_by_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    last_called_at = db.Column(db.DateTime, nullable=True)
+    last_status = db.Column(db.String(120), nullable=True)
+
+    def listens_to(self, event):
+        tokens = {e.strip() for e in (self.events or '').split(',') if e.strip()}
+        return '*' in tokens or event in tokens
+
+
+class InboundReview(db.Model):
+    """Unmatched inbound mail held for staff review before case creation."""
+    __tablename__ = 'inbound_review'
+
+    id = db.Column(db.Integer, primary_key=True)
+    message_id = db.Column(db.String(255), nullable=False, unique=True)
+    sender = db.Column(db.String(320), nullable=True)
+    subject = db.Column(db.String(300), nullable=False, default='')
+    body = db.Column(db.Text, nullable=False, default='')
+    status = db.Column(db.String(20), nullable=False, default='pending',
+                       index=True)
+    case_id = db.Column(db.Integer, db.ForeignKey('case.id'), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+
+class Tag(db.Model):
+    __tablename__ = 'tag'
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(80), nullable=False, unique=True, index=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+    cases = db.relationship('Case', secondary='case_tags',
+                            back_populates='tags', lazy='select')
+
+
+class SavedView(db.Model):
+    """Saved case-list filter for one user or shared with all staff."""
+    __tablename__ = 'saved_view'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'),
+                        nullable=False, index=True)
+    name = db.Column(db.String(100), nullable=False)
+    query_string = db.Column(db.Text, nullable=False, default='')
+    is_shared = db.Column(db.Boolean, nullable=False, default=False,
+                          server_default='0')
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+    owner = db.relationship('User', foreign_keys=[user_id])
+
+
+class SlaPolicy(db.Model):
+    """Extra SLA target rule by priority, service tier, customer or type."""
+    __tablename__ = 'sla_policy'
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(100), nullable=False)
+    case_type = db.Column(db.String(100), nullable=True)
+    priority = db.Column(db.String(4), nullable=True)
+    service_tier = db.Column(db.String(50), nullable=True)
+    customer_email = db.Column(db.String(320), nullable=True)
+    hours = db.Column(db.Float, nullable=False)
+    enabled = db.Column(db.Boolean, nullable=False, default=True,
+                        server_default='1')
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+    def matches(self, case):
+        checks = []
+        if self.case_type:
+            checks.append((case.case_type or '').lower() == self.case_type.lower())
+        if self.priority:
+            checks.append((case.priority or '').upper() == self.priority.upper())
+        if self.service_tier:
+            checks.append((case.service_tier or '').lower() == self.service_tier.lower())
+        if self.customer_email:
+            checks.append((case.customer_email or '').lower() == self.customer_email.lower())
+        return bool(checks) and all(checks)
+
+    def specificity(self):
+        return sum(bool(v) for v in (
+            self.case_type, self.priority, self.service_tier, self.customer_email))
+
+
+class EscalationRule(db.Model):
+    """Extra breach recipient at a target percentage (for example 150%)."""
+    __tablename__ = 'escalation_rule'
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(100), nullable=False)
+    threshold_pct = db.Column(db.Float, nullable=False, default=100.0)
+    recipient_role = db.Column(db.String(20), nullable=False, default='group_manager')
+    enabled = db.Column(db.Boolean, nullable=False, default=True,
+                        server_default='1')
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+
+class CaseClock(db.Model):
+    """Extra named business-hours clock attached to a case."""
+    __tablename__ = 'case_clock'
+
+    id = db.Column(db.Integer, primary_key=True)
+    case_id = db.Column(db.Integer, db.ForeignKey('case.id', ondelete='CASCADE'),
+                        nullable=False, index=True)
+    name = db.Column(db.String(100), nullable=False)
+    target_hours = db.Column(db.Float, nullable=True)
+    started_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    paused_at = db.Column(db.DateTime, nullable=True)
+    paused_seconds = db.Column(db.Integer, nullable=False, default=0,
+                               server_default='0')
+    stopped_at = db.Column(db.DateTime, nullable=True)
+    created_by_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
+
+    def elapsed_hours(self, now=None):
+        from app.business_hours import org_business_hours_elapsed
+        now = now or datetime.utcnow()
+        end = self.stopped_at or now
+        if self.stopped_at and self.paused_at and self.paused_at < self.stopped_at:
+            paused_end = min(now, self.stopped_at)
+            pause = org_business_hours_elapsed(self.paused_at, paused_end) * 3600.0
+        elif self.paused_at and not self.stopped_at:
+            pause = org_business_hours_elapsed(self.paused_at, now) * 3600.0
+        else:
+            pause = 0.0
+        total = org_business_hours_elapsed(self.started_at, end)
+        return max(0.0, total - (self.paused_seconds or 0) / 3600.0 - pause / 3600.0)
+
+
+class CaseWatcher(db.Model):
+    """Staff member who receives updates for a case without being assigned."""
+    __tablename__ = 'case_watcher'
+
+    case_id = db.Column(db.Integer, db.ForeignKey('case.id', ondelete='CASCADE'),
+                        primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'),
+                        primary_key=True)
+
+
+class ScheduledReport(db.Model):
+    """Scheduled CSV report delivered by email."""
+    __tablename__ = 'scheduled_report'
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(100), nullable=False)
+    recipient = db.Column(db.String(320), nullable=False)
+    filters = db.Column(db.Text, nullable=False, default='')
+    frequency = db.Column(db.String(20), nullable=False, default='daily')
+    enabled = db.Column(db.Boolean, nullable=False, default=True,
+                        server_default='1')
+    last_sent_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    created_by_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)

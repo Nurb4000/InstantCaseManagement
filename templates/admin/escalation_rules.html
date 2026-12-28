@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block content %}
+<h2 class="mb-3">Escalation Rules</h2>
+<p class="text-muted">When an SLA breach reaches the threshold, notify the selected role.</p>
+<div class="card card-body mb-4">
+    <form method="POST" class="row g-2">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="col-md-4"><input name="name" class="form-control" placeholder="Rule name" required></div>
+        <div class="col-md-2"><input name="threshold_pct" type="number" step="1" min="1" class="form-control" value="100"></div>
+        <div class="col-md-3">
+            <select name="recipient_role" class="form-select">
+                <option value="group_manager">Group manager</option>
+                <option value="admin">Admins</option>
+                <option value="assignee">Assignee</option>
+                <option value="group_members">Group members</option>
+            </select>
+        </div>
+        <div class="col-md-3"><button class="btn btn-primary w-100">Add rule</button></div>
+    </form>
+</div>
+<table class="table table-dark table-hover">
+    <thead><tr><th>Name</th><th>Threshold %</th><th>Recipient</th><th></th></tr></thead>
+    <tbody>
+    {% for rule in rules %}
+    <tr>
+        <td>{{ rule.name }}</td><td>{{ rule.threshold_pct }}</td><td>{{ rule.recipient_role }}</td>
+        <td><form method="POST" action="{{ url_for('admin.delete_escalation_rule', rule_id=rule.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-danger">Delete</button></form></td>
+    </tr>
+    {% else %}<tr><td colspan="4" class="text-muted">No escalation rules yet.</td></tr>{% endfor %}
+    </tbody>
+</table>
+<a href="{{ url_for('cases.dashboard') }}" class="btn btn-secondary">Back</a>
+{% endblock %}

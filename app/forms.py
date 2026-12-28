@@ -110,6 +110,7 @@ class CaseForm(FlaskForm):
     # L4: validated address for on-behalf notifications (name stays separate).
     submitted_for_email = StringField(
         'Customer Email', validators=[Optional(), Email(), Length(max=320)])
+    service_tier = StringField('Service Tier', validators=[Optional(), Length(max=50)])
     # F4: optional triage priority; defaulted to P3 in the submit route.
     priority = SelectField('Priority', coerce=str, validators=[Optional()], choices=[])
     # N1: one optional inventory item per case; choices are populated in the route.
@@ -126,6 +127,7 @@ class EditCaseForm(FlaskForm):
     submitted_for = StringField('Submitted For', validators=[Optional(), Length(max=200)])
     submitted_for_email = StringField(
         'Customer Email', validators=[Optional(), Email(), Length(max=320)])
+    service_tier = StringField('Service Tier', validators=[Optional(), Length(max=50)])
     state_change_reason = TextAreaField('Reason for State Change', validators=[Optional()])
     # F4: allow re-prioritising a case during editing.
     priority = SelectField('Priority', coerce=str, validators=[Optional()], choices=[])
@@ -251,6 +253,11 @@ class RoutingRuleForm(FlaskForm):
     submitter_id = SelectField('Submitter', coerce=int, choices=[], validators=[Optional()])
     group_id = SelectField('Route to Group', coerce=int, choices=[], validators=[Optional()])
     assignee_id = SelectField('Assign To', coerce=int, choices=[], validators=[Optional()])
+    strategy = SelectField('Assignment Strategy', choices=[
+        ('fixed', 'Fixed assignee'),
+        ('least_load', 'Least open cases'),
+        ('round_robin', 'Round robin'),
+    ], default='fixed')
     precedence = IntegerField('Precedence (lower wins)',
                               validators=[NumberRange(min=0, max=9999)],
                               default=100)
